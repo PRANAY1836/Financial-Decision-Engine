@@ -1,0 +1,40 @@
+# Local development database for the Financial Decision Engine.
+# PostgreSQL 16 only (Architecture v1.3). Roles and the `app` schema are bootstrapped
+# by infra/postgres/init-roles.sh on first start of an empty volume.
+#
+# Every credential comes from the root .env file (copy .env.example and fill
+# it in). Compose refuses to start when any of them is missing or empty, and
+# init-roles.sh independently fails closed as well.
+name: fde
+
+services:
+  postgres:
+    image: postgres:16.16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      FDE_MIGRATOR_PASSWORD: ${FDE_MIGRATOR_PASSWORD:?FDE_MIGRATOR_PASSWORD must be set in .env}
+      FDE_API_ROLE_PASSWORD: ${FDE_API_ROLE_PASSWORD:?FDE_API_ROLE_PASSWORD must be set in .env}
+      FDE_DELETION_WORKER_PASSWORD: ${FDE_DELETION_WORKER_PASSWORD:?FDE_DELETION_WORKER_PASSWORD must be set in .env}
+      FDE_DELETION_OPERATOR_PASSWORD: ${FDE_DELETION_OPERATOR_PASSWORD:?FDE_DELETION_OPERATOR_PASSWORD must be set in .env}
+      # TCP connections use scram-sha-256 (the image default on PostgreSQL 14+).
+    ports:
+      # Bound to loopback only: the database is never exposed on the LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - fde_pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro
+    healthcheck:
+      # TCP check (-h 127.0.0.1): the image's temporary init server listens
+      # on the Unix socket only, so this stays unhealthy until bootstrap has
+      # finished and the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  fde_pgdata:

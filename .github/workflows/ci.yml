@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  POSTGRES_IMAGE: postgres:16.16
+
+jobs:
+  backend:
+    name: Backend (PostgreSQL 16, ruff, mypy, alembic, pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Disposable credentials, generated per run and never committed.
+      # They exist only in this runner and in the throwaway database container.
+      - name: Generate disposable database credentials
+        run: |
+          set -euo pipefail
+          gen() { openssl rand -hex 24; }
+          admin_pw="$(gen)"; migrator_pw="$(gen)"; api_pw="$(gen)"
+          worker_pw="$(gen)"; operator_pw="$(gen)"
+          for pw in "$admin_pw" "$migrator_pw" "$api_pw" "$worker_pw" "$operator_pw"; do
+            echo "::add-mask::$pw"
+          done
+          base="localhost:5432/fde"
+          umask 077
+          cat > .env <<EOF
+          POSTGRES_USER=fde_bootstrap_admin
+          POSTGRES_PASSWORD=${admin_pw}
+          POSTGRES_DB=fde
+          FDE_MIGRATOR_PASSWORD=${migrator_pw}
+          FDE_API_ROLE_PASSWORD=${api_pw}
+          FDE_DELETION_WORKER_PASSWORD=${worker_pw}
+          FDE_DELETION_OPERATOR_PASSWORD=${operator_pw}
+          DATABASE_URL=postgresql+psycopg://fde_api_role:${api_pw}@${base}
+          DIRECT_DATABASE_URL=postgresql+psycopg://fde_migrator:${migrator_pw}@${base}
+          WORKER_DATABASE_URL=postgresql+psycopg://fde_deletion_worker:${worker_pw}@${base}
+          OPERATOR_DATABASE_URL=postgresql+psycopg://fde_deletion_operator:${operator_pw}@${base}
+          TEST_ADMIN_DATABASE_URL=postgresql+psycopg://fde_bootstrap_admin:${admin_pw}@${base}
+          CORS_ALLOWED_ORIGINS=http://localhost:5173
+          APP_ENV=test
+          SUPABASE_URL=https://fde-ci.supabase.invalid
+          SUPABASE_JWT_AUDIENCE=authenticated
+          JWKS_CACHE_TTL_SECONDS=600
+          EOF
+          sed -i 's/^ *//' .env
+          cat .env >> "$GITHUB_ENV"
+
+      - name: init-roles.sh fails closed when a role password is missing
+        run: |
+          # The step shell runs with -e; this failure is expected, so turn it off.
+          set +e -uo pipefail
+          # FDE_DELETION_OPERATOR_PASSWORD deliberately omitted.
+          timeout 120 docker run --rm \
+            -e POSTGRES_USER=fde_bootstrap_admin \
+            -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+            -e POSTGRES_DB=fde \
+            -e FDE_MIGRATOR_PASSWORD="$FDE_MIGRATOR_PASSWORD" \
+            -e FDE_API_ROLE_PASSWORD="$FDE_API_ROLE_PASSWORD" \
+            -e FDE_DELETION_WORKER_PASSWORD="$FDE_DELETION_WORKER_PASSWORD" \
+            -v "$PWD/infra/postgres/init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro" \
+            "$POSTGRES_IMAGE" > init-fail.log 2>&1
+          status=$?
+          cat init-fail.log
+          if [ "$status" -eq 0 ] || [ "$status" -eq 124 ]; then
+            echo "::error::expected initialisation to fail, got exit status $status"
+            exit 1
+          fi
+          grep -q "required role password variable(s) missing or empty: FDE_DELETION_OPERATOR_PASSWORD" init-fail.log
+
+      - name: Start PostgreSQL 16 (docker compose + init-roles.sh)
+        run: docker compose up -d --wait --wait-timeout 120
+
+      - name: init-roles.sh is idempotent
+        run: docker compose exec -T postgres bash /docker-entrypoint-initdb.d/10-init-roles.sh
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          working-directory: backend
+          enable-cache: true
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Ruff lint
+        working-directory: backend
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        working-directory: backend
+        run: uv run ruff format --check .
+
+      - name: Mypy
+        working-directory: backend
+        run: uv run mypy
+
+      - name: Alembic upgrade head (fde_migrator via DIRECT_DATABASE_URL)
+        working-directory: backend
+        run: uv run alembic upgrade head
+
+      - name: Pytest (unit + integration against PostgreSQL 16)
+        working-directory: backend
+        run: uv run pytest
+
+      - name: Alembic downgrade / upgrade smoke
+        working-directory: backend
+        run: |
+          uv run alembic downgrade 0002_user_profiles_and_rls
+          uv run alembic upgrade head
+          uv run alembic downgrade 0001_baseline_app_schema
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+          uv run alembic current
+
+      - name: Database logs on failure
+        if: failure()
+        run: docker compose logs postgres
+
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose down -v || true
+          rm -f .env init-fail.log
+
+  frontend:
+    name: Frontend (eslint, tsc, vitest, vite build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Typecheck (tsc --noEmit)
+        run: npm run typecheck
+
+      - name: Vitest
+        run: npm test
+
+      - name: Vite build
+        run: npm run build

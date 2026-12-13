@@ -1,0 +1,245 @@
+# API Contracts
+
+> **Provenance:** Written in Milestone 1, extended in Milestones 2 and 3. The endpoints below are implemented and covered by tests.
+
+Base path: `/api/v1` (Architecture v1.3 foundation invariant). Every response
+carries an `X-Request-ID` header. A valid client-supplied value (8–128 chars of
+`[A-Za-z0-9._-]`) is echoed back; anything else is replaced with a UUID4.
+
+## Standard error envelope
+
+```json
+{
+  "error": {
+    "code": "DATABASE_UNAVAILABLE",
+    "message": "Database connectivity check failed.",
+    "details": null,
+    "request_id": "6f1c0a52-3f0e-4c35-9a1e-1d1b7b0f6b2e"
+  }
+}
+```
+
+| HTTP | `code` | When |
+|------|--------|------|
+| 401 | `UNAUTHORIZED` | Missing, malformed, expired, tampered, wrong-`iss`, wrong-`aud`, non-UUID-`sub` or unsupported-`alg` token. Sends `WWW-Authenticate: Bearer` |
+| 403 | `ACCOUNT_DELETION_IN_PROGRESS` | The caller's `deletion_requested_at` is set (every authenticated route) |
+| 404 | `NOT_FOUND` | Unknown route; also an account or category id that does not exist, belongs to another user, or is not a UUID. Another user's resource is **never** a 403 |
+| 409 | `ACCOUNT_NAME_CONFLICT` | An active account with the same name (case-insensitive) exists |
+| 409 | `CATEGORY_NAME_CONFLICT` | An active category of the same kind with the same name (case-insensitive) exists |
+| 409 | `ACCOUNT_ARCHIVED` | Recording a snapshot on an archived account |
+| 422 | `SNAPSHOT_BOUNDARY_IN_FUTURE` | The snapshot's `normalized_effective_at` is more than 5 s in the future (service check, or the DB trigger's SQLSTATE `FDE01`) |
+| 422 | `SNAPSHOT_DATE_MISMATCH` | `AS_OF_TIMESTAMP`: the local date of `snapshot_time_at` in `snapshot_timezone` is not `snapshot_date` |
+| 405 | `METHOD_NOT_ALLOWED` | Wrong method |
+| 422 | `VALIDATION_ERROR` | Request validation failed. `details` is a list of `{loc, msg, type}`; submitted input is never echoed back |
+| 500 | `INTERNAL_ERROR` | Unhandled exception (generic message, no internals) |
+| 503 | `DATABASE_UNAVAILABLE` | Health check (or an authenticated request) could not reach PostgreSQL |
+| 503 | `AUTH_UNAVAILABLE` | No JWKS signing keys could be obtained (never fetched and the endpoint is unreachable) |
+
+## `GET /api/v1/health`
+
+Liveness plus a live `SELECT 1` round trip as `fde_api_role` (`DATABASE_URL`).
+
+**200 OK**
+
+```json
+{ "status": "ok", "database": "connected", "environment": "local", "request_id": "…" }
+```
+
+`environment` is the value of `APP_ENV` (`local` | `test` | `staging` | `production`).
+
+**503 Service Unavailable**: standard envelope with code `DATABASE_UNAVAILABLE`.
+
+## OpenAPI
+
+Served at `/api/v1/openapi.json` and `/api/v1/docs` when `APP_ENV` is not
+`production`. Both are disabled in production.
+
+## Authentication
+
+Every route except `GET /api/v1/health` requires
+`Authorization: Bearer <Supabase access token>`. The token is verified locally
+(see [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md)). The profile is
+auto-provisioned on the first authenticated call.
+
+## Conventions (all authenticated routes)
+
+- **Timestamps** are ISO 8601 in UTC (`...Z`), from Milestone 3 on, for every
+  resource including `/me`. Calendar dates (`snapshot_date`) are `YYYY-MM-DD`.
+- **Money** (`*_inr`) is a decimal **string** with exactly two places
+  (`"125000.50"`), never a JSON number. On input, a plain decimal string
+  (`^-?\d+(\.\d+)?$`, at most 2 places) or an integer is accepted. JSON
+  floats, booleans, exponents, `NaN` and `Infinity` are rejected. The magnitude
+  is at most `999999999999.99`.
+- Request bodies reject unknown fields (`extra="forbid"`, 422).
+- Every route below needs a valid Bearer token (401) and an active profile
+  (403 `ACCOUNT_DELETION_IN_PROGRESS`).
+
+## `GET /api/v1/me`
+
+**200 OK**
+
+```json
+{
+  "user_id": "4835c135-32ba-44d2-8c8c-ba9e63898f2d",
+  "display_name": null,
+  "timezone": "Asia/Kolkata",
+  "currency_code": "INR",
+  "safety_buffer_inr": "0.00",
+  "default_horizon_days": 30,
+  "default_income_certainty": "CONFIRMED_ONLY",
+  "created_at": "2026-12-13T17:51:29.633710Z",
+  "updated_at": "2026-12-13T17:51:29.633710Z"
+}
+```
+
+`safety_buffer_inr` is always a fixed two-decimal **string**, never a JSON number.
+
+## `PATCH /api/v1/me`
+
+Body: at least one of the fields below. Unknown fields (`user_id`,
+`currency_code`, `deletion_requested_at`, …) give 422.
+
+| Field | Type | Rule |
+|-------|------|------|
+| `display_name` | string or `null` | Trimmed, 1–120 chars; `null` clears it |
+| `timezone` | string | IANA name (`zoneinfo.available_timezones()`) |
+| `safety_buffer_inr` | decimal **string** (or integer) | `>= 0`, at most 2 decimal places, fits `NUMERIC(14,2)` (max `999999999999.99`). JSON floats, `NaN` and `Infinity` are rejected |
+| `default_horizon_days` | integer | `1..365` (strict: no strings or floats) |
+| `default_income_certainty` | string | `CONFIRMED_ONLY` or `INCLUDE_ESTIMATED` |
+
+`null` is rejected for every field except `display_name`. On success it sets
+`updated_at = now()` and returns the updated profile (same shape as `GET`).
+Errors: 401, 403 `ACCOUNT_DELETION_IN_PROGRESS`, 422 `VALIDATION_ERROR`.
+
+## Accounts (Milestone 3)
+
+### Account object
+
+```json
+{
+  "id": "0b8f0c1e-5d0e-4e47-9a3c-3f2a1f6d9c11",
+  "name": "HDFC Savings",
+  "account_type": "BANK_SAVINGS",
+  "currency_code": "INR",
+  "is_archived": false,
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-01T09:00:00Z",
+  "latest_snapshot": { "...": "snapshot object, or null" },
+  "freshness_status": "FRESH",
+  "snapshot_age_days": 1
+}
+```
+
+- `account_type` is one of `BANK_SAVINGS`, `BANK_CURRENT`, `CASH`, `WALLET`.
+  `currency_code` is always `INR`.
+- `latest_snapshot` is the **anchor** as of the request time. It is the
+  latest snapshot with `normalized_effective_at <= now`, ordered by
+  `normalized_effective_at`, `cutoff_rank`, `created_at` and `id`, all
+  descending. It is `null` when there is none.
+- `freshness_status`:
+  - `FRESH`: under 7 days.
+  - `WARNING`: 7 to under 30 days.
+  - `CRITICAL`: 30 days or more.
+  - `MISSING`: no anchor.
+- `snapshot_age_days` is the age in whole days, rounded down, or `null`.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/accounts` | `{name, account_type}`. `name` is trimmed, 1–100 chars | **201** account | 409 `ACCOUNT_NAME_CONFLICT`, 422 |
+| `GET /api/v1/accounts` | `?include_archived=true\|false` (default `false`) | **200** list: active first, then by name, case-insensitive | |
+| `GET /api/v1/accounts/{account_id}` | | **200** account | 404 |
+| `PATCH /api/v1/accounts/{account_id}` | Any of `name`, `account_type`, `is_archived` (strict boolean). At least one; none may be `null`. `currency_code`, `user_id`, `id` → 422 | **200** account; sets `updated_at` | 404, 409 `ACCOUNT_NAME_CONFLICT` (including when unarchiving into a name clash), 422 |
+
+Accounts are never deleted. Archiving sets `is_archived: true`. An archived
+account keeps its snapshots, and its name can be reused by an active account.
+
+## Balance snapshots (Milestone 3)
+
+### `POST /api/v1/accounts/{account_id}/snapshots`
+
+| Field | Type | Rule |
+|-------|------|------|
+| `balance_inr` | money string | Required, **signed** (an overdraft may be negative) |
+| `balance_basis` | string | `AVAILABLE` (default) or `LEDGER` |
+| `boundary_mode` | string | `START_OF_DAY`, `AS_OF_TIMESTAMP` or `END_OF_DAY` |
+| `snapshot_date` | `YYYY-MM-DD` | Required; `2000-01-01`..`2999-12-31` (the real upper bound is the future rule below) |
+| `snapshot_time_at` | ISO 8601 **with offset** | Required for `AS_OF_TIMESTAMP` and forbidden otherwise; naive timestamps are rejected |
+| `snapshot_timezone` | IANA name | Optional; defaults to the profile `timezone` |
+| `note` | string | Optional, trimmed, at most 280 chars; blank becomes `null` |
+
+The server derives the remaining fields:
+
+| Field | `START_OF_DAY` | `AS_OF_TIMESTAMP` | `END_OF_DAY` |
+|-------|----------------|-------------------|--------------|
+| `cutoff_rank` | 1 | 2 | 3 |
+| `normalized_effective_at` | Local 00:00 of `snapshot_date` | `snapshot_time_at` | Local 23:59:59.999999 (start of next local day − 1 µs) |
+
+Responses:
+
+- **201**: the snapshot object.
+- **404**: unknown or foreign account.
+- **409 `ACCOUNT_ARCHIVED`**.
+- **422 `SNAPSHOT_DATE_MISMATCH`**.
+- **422 `SNAPSHOT_BOUNDARY_IN_FUTURE`**: when `normalized_effective_at > now + 5 s`.
+  An `END_OF_DAY` snapshot for *today* is therefore in the future until the
+  local day ends.
+- **422 `VALIDATION_ERROR`**.
+
+Snapshots are immutable: there is no `PATCH` or `DELETE`.
+
+```json
+{
+  "id": "6a0f…",
+  "account_id": "0b8f…",
+  "balance_inr": "125000.50",
+  "balance_basis": "AVAILABLE",
+  "boundary_mode": "END_OF_DAY",
+  "cutoff_rank": 3,
+  "snapshot_date": "2026-12-12",
+  "snapshot_time_at": null,
+  "snapshot_timezone": "Asia/Kolkata",
+  "normalized_effective_at": "2026-12-12T18:29:59.999999Z",
+  "note": null,
+  "created_at": "2026-12-13T09:00:00Z"
+}
+```
+
+### `GET /api/v1/accounts/{account_id}/snapshots`
+
+- `?limit=1..500` (default 100).
+- **200**: the list in anchor order, newest effective boundary first. It
+  includes snapshots whose boundary is still within the 5 s tolerance.
+- **404**: unknown or foreign account. Works for archived accounts.
+
+## Categories (Milestone 3)
+
+```json
+{
+  "id": "…",
+  "name": "Groceries",
+  "kind": "EXPENSE",
+  "is_system": true,
+  "is_archived": false,
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `GET /api/v1/categories` | `?kind=EXPENSE\|INCOME`, `?include_archived=true\|false` (default `false`) | **200** list ordered by kind, archived last, then name | 422 (bad `kind`) |
+| `POST /api/v1/categories` | `{name, kind}`. `name` is trimmed, 1–80 chars | **201** category (`is_system: false`) | 409 `CATEGORY_NAME_CONFLICT`, 422 |
+| `PATCH /api/v1/categories/{category_id}` | `name` and/or `is_archived` (strict boolean). `kind` and `is_system` cannot change | **200** category | 404, 409 `CATEGORY_NAME_CONFLICT`, 422 |
+
+The first `GET /api/v1/categories` for a user with no system categories seeds
+the 14 starter categories:
+
+- **10 EXPENSE:** Rent & Housing, Groceries, Dining & Food Delivery,
+  Transport & Fuel, Utilities & Bills, Subscriptions, Healthcare, Shopping,
+  Education, Miscellaneous.
+- **4 INCOME:** Salary, Freelance / Side Income, Interest & Refunds,
+  Other Income.
+
+Seeding is idempotent and safe when several first requests arrive at once.
+Archived starters are not re-created.
+

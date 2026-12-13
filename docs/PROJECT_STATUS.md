@@ -1,0 +1,357 @@
+# Project Status
+
+_Last updated: 2026-12-14 (Milestone 3 implemented and verified against PostgreSQL 16.16)_
+
+| Milestone | Status |
+|-----------|--------|
+| M0: Architecture v1.3 + Final v1.3.1 Audit Addendum, ADR-0001 to 0010 | **Frozen** 2026-12-13 |
+| M1: Repository foundation | **Implemented and verified locally against PostgreSQL 16.16.** GitHub Actions has not run yet (not a git repository; nothing pushed) |
+| M2: Authentication, ownership & PostgreSQL RLS | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: browser sign-in against a real Supabase project; GitHub Actions |
+| M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M4–M12 | Not started |
+
+## Milestone 1: what exists
+
+- Monorepo scaffold:
+  - `backend/`: FastAPI app factory, config, JSON logging, error envelope,
+    request-id middleware, DB session, `/api/v1/health`, empty layer
+    packages, Alembic with baseline `0001_baseline_app_schema`.
+  - `frontend/`: Vite + React + TS + Tailwind shell, health indicator,
+    `apiClient.ts`, `formatters.ts`.
+- `infra/postgres/init-roles.sh`, `docker-compose.yml` (`postgres:16.16`),
+  `.env.example`, `.gitignore`, `.gitattributes`.
+- `.github/workflows/ci.yml` (backend and frontend jobs).
+- `docs/` baseline. ADR-0001 to 0010 are aligned with the frozen Milestone 0
+  ADR register, as supplied during the Milestone 1 audit. Each ADR records the
+  register summary only; the full rationale is in the frozen v1.3 / v1.3.1
+  documents, which are not in this repository.
+
+### Audit changes applied (interim audit, 2026-12-13)
+
+1. `GRANT fde_rls_user TO fde_api_role WITH INHERIT FALSE, SET TRUE`.
+   Bootstrap verifies it fail-closed. Integration tests cover it:
+   `test_api_role_membership_in_rls_user_is_set_only`,
+   `test_api_role_does_not_inherit_rls_user_without_set_local_role`, and
+   `test_usage_denied[fde_api_role]`.
+2. ADR files renumbered to the frozen register. Code and doc references updated.
+
+### Final audit cleanup (two LOW findings, 2026-12-13)
+
+1. **Role-level `NOINHERIT`.** `fde_api_role`, `fde_deletion_worker` and
+   `fde_deletion_operator`:
+   - are created `NOINHERIT`;
+   - are converged back to `NOINHERIT` on every `init-roles.sh` run;
+   - are checked fail-closed by bootstrap (`rolinherit` must be `false`).
+
+   `fde_migrator` stays `INHERIT`, and every other attribute is unchanged.
+   `GRANT fde_rls_user TO fde_api_role WITH INHERIT FALSE, SET TRUE` is kept.
+
+   New integration tests:
+   - `test_runtime_login_roles_are_noinherit`
+   - `test_bootstrap_drift.py::test_rerun_converges_inherit_drift_to_noinherit`,
+     which alters the three roles and the membership to `INHERIT`, re-runs
+     `init-roles.sh`, and asserts the frozen state is restored.
+
+   The existing `test_api_role_does_not_inherit_rls_user_without_set_local_role`
+   still proves an explicit `SET LOCAL ROLE fde_rls_user` succeeds.
+   `DATA_MODEL.md`, `SECURITY_PRIVACY.md` and `TEST_STRATEGY.md` are updated.
+2. **Frozen sources.** `docs/architecture/` was created. Both
+   `Financial_Decision_Engine_Architecture_v1.3.md` and
+   `Financial_Decision_Engine_Architecture_v1.3.1_Addendum.md` are **ABSENT**:
+   they are not in the repository, and no copy exists anywhere under
+   `P:\Claude.env`. They were not reconstructed. `docs/architecture/README.md`
+   records the gap.
+
+## Milestone 2: what exists
+
+- **Migration `0002_user_profiles_and_rls`** (run as `fde_migrator`):
+  `app.user_profiles` (no FK to `auth.users`, per ADR-0007). It has CHECKs
+  for INR, a non-negative buffer, horizon `1..365` and the income-certainty
+  enum. `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`;
+  `GRANT SELECT, INSERT, UPDATE` to `fde_rls_user` only. RLS is
+  **enabled and forced**, with the single policy
+  `user_profiles_owner_isolation` (`FOR ALL TO fde_rls_user`, the same
+  `USING` / `WITH CHECK`). Clean `downgrade()`.
+- **Local JWT verification** (`app/core/auth.py`): RS256/ES256 only, against
+  the cached Supabase JWKS. TTL `JWKS_CACHE_TTL_SECONDS` (600). One forced
+  refresh for an unknown `kid`, coalesced under a lock and rate-limited to
+  one per 30 s. Required claims `exp`/`iss`/`aud`/UUID `sub`. 401 envelope;
+  only reason codes are logged.
+- **Config:** `SUPABASE_URL` (required), `SUPABASE_JWKS_URL`,
+  `SUPABASE_JWT_ISSUER`, `SUPABASE_JWT_AUDIENCE` (`authenticated`),
+  `JWKS_CACHE_TTL_SECONDS`. Placeholders are in `.env.example`; CI uses
+  disposable values.
+- **Per-transaction RLS session** (`app/api/deps.py`, `app/db/rls.py`): one
+  transaction per authenticated request. `SET LOCAL ROLE fde_rls_user` and
+  `set_config('app.current_user_id', uid, true)` run before any query. The
+  commit finishes before the response is sent (`Depends(scope="function")`).
+- **Deletion lockout:** `get_active_profile` provisions, then returns 403
+  `ACCOUNT_DELETION_IN_PROGRESS` when `deletion_requested_at` is set.
+  Every authenticated route depends on it. `GET /api/v1/health` is
+  unchanged and unauthenticated.
+- **`GET`/`PATCH /api/v1/me`:** model, repository, service, schemas, router.
+  Idempotent auto-provisioning. Strict `PATCH` validation (`extra="forbid"`,
+  decimal-string money with JSON floats rejected, IANA timezone, strict
+  integer horizon). `updated_at = now()`. `safety_buffer_inr` is always a
+  two-decimal string.
+- **Frontend:**
+  - `@supabase/supabase-js` 2.120.0 is used for Auth only, behind
+    `src/auth/gateway.ts`. ESLint blocks `@supabase/*` imports anywhere else.
+  - Sign In / Sign Up / Sign Out with session state (`AuthProvider`).
+  - `apiClient.ts` attaches `Authorization: Bearer` and surfaces 401 and 403
+    `ACCOUNT_DELETION_IN_PROGRESS`.
+  - The Profile & Defaults panel uses `GET`/`PATCH /api/v1/me`. The health
+    indicator is kept.
+
+### Deviations and findings (Milestone 2)
+
+1. **Deletion-lockout test setup uses the test-only bootstrap superuser,
+   not `fde_migrator`.** `FORCE ROW LEVEL SECURITY` applies to the table owner
+   and no policy targets `fde_migrator`, so the migrator sees 0 rows and
+   updates 0 rows. `test_owner_migrator_is_subject_to_forced_rls` proves this.
+   Adding a migrator policy or disabling `FORCE` would weaken the frozen design,
+   so it was not done. The Milestone 11 deletion pipeline must define its own
+   path for setting `deletion_requested_at` (for example a SECURITY DEFINER
+   routine, per ADR-0009).
+2. **Bug found and fixed:** the JWKS cache first rate-limited the forced
+   refresh against *any* fetch, so a key rotated right after a TTL fetch could
+   not be picked up for 30 s. Now only forced refreshes are rate-limited, with a
+   separate back-off after failed fetches.
+3. **Bug found and fixed:** `PATCH /api/v1/me` returned the pre-update row
+   (stale ORM identity map with `UPDATE ... RETURNING`). Fixed with
+   `populate_existing`, and covered by `test_patch_persists_exact_decimal_strings`.
+4. Added error code `503 AUTH_UNAVAILABLE` for when no JWKS signing keys can
+   be obtained. It is not in the brief; the alternative would have been a
+   misleading 401.
+5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
+   (422). `display_name: null` clears the name.
+6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 3: what exists
+
+- **Migration `0003_accounts_categories_snapshots`** (run as `fde_migrator`).
+  It creates `app.accounts`, `app.categories` and `app.balance_snapshots` with
+  the exact columns, CHECKs, `UNIQUE (user_id, id)`, FKs to `user_profiles`,
+  partial unique name indexes, the composite FK
+  `(user_id, account_id) → accounts (user_id, id)`,
+  `UNIQUE (user_id, account_id, id)` and the anchor index.
+  - Trigger function `app.trg_reject_future_snapshot_boundary()`:
+    `SET search_path = ''`, `BEFORE INSERT OR UPDATE`, SQLSTATE `FDE01`
+    when the boundary is more than 5 s ahead of `clock_timestamp()`.
+  - Grants: `SELECT, INSERT, UPDATE` on accounts and categories;
+    `SELECT, INSERT` on snapshots. `REVOKE ALL` from
+    `PUBLIC`/`anon`/`authenticated`.
+  - RLS enabled and forced, with one fail-closed owner policy per table.
+  - Clean `downgrade()`.
+  - See [DATA_MODEL.md](DATA_MODEL.md).
+- **Shared money type** `app/api/v1/schemas/money.py` (`InrAmount`,
+  `NonNegativeInrAmount`, `format_inr`). The profile schema now uses it too.
+- **Snapshot rules** (`app/services/snapshots.py`):
+  - `cutoff_rank` and `normalized_effective_at` per boundary mode, DST-exact.
+  - AS_OF local-date check (422 `SNAPSHOT_DATE_MISMATCH`).
+  - Service future guard plus translation of the trigger's `FDE01` (both
+    give 422 `SNAPSHOT_BOUNDARY_IN_FUTURE`).
+  - Anchor ordering and resolution, and the freshness classifier
+    (FRESH < 7 d ≤ WARNING < 30 d ≤ CRITICAL; MISSING).
+- **Endpoints:** accounts (POST/GET list/GET/PATCH), snapshots (POST/GET
+  under an account), categories (GET with idempotent seeding of 14 starter
+  categories, POST, PATCH).
+  - All routes use `CurrentUser` + `RlsSession` + `ActiveProfile`.
+  - Foreign, unknown or malformed ids give 404.
+  - See [API_CONTRACTS.md](API_CONTRACTS.md).
+- **Frontend:**
+  - Typed `apiClient.ts` functions with response shape guards.
+  - Signed-in tabs "Accounts & Balances" (default), "Categories" and
+    "Profile".
+  - The Accounts panel shows each account with its type, latest balance
+    (`formatINR`, exact from the decimal string, including negatives), basis,
+    boundary mode, date and timezone, and a freshness badge (`Fresh`,
+    `Stale · 7d+`, `Critical · 30d+`, `No snapshot`). It supports create,
+    edit, archive/unarchive and "Show archived".
+  - The Record Snapshot form has all 3 modes and AVAILABLE/LEDGER. API errors
+    appear inline, including a clear message plus the code for
+    `SNAPSHOT_BOUNDARY_IN_FUTURE`.
+  - The Categories panel groups Expense and Income, with a starter tag,
+    add, and archive/unarchive.
+- **CI:** the Alembic smoke now also runs `downgrade 0002_user_profiles_and_rls`
+  → `upgrade head`.
+
+### Deviations and decisions (Milestone 3)
+
+1. **`app.alembic_version.version_num` is widened to `varchar(64)` inside
+   `0003`.** The mandated revision id `0003_accounts_categories_snapshots`
+   is 34 characters, and Alembic creates the column as `varchar(32)`, so the
+   upgrade failed with `StringDataRightTruncation`.
+   - The `ALTER` is conditional (only when the column is shorter than 64),
+     so a re-upgrade never takes an exclusive lock.
+   - The wider column is **kept on downgrade**: the 34-character id is
+     still in the row while the downgrade runs. `test_alembic.py` covers
+     both a fresh `varchar(32)` table and an already-widened one.
+2. **Extra CHECK `ck_balance_snapshots_as_of_effective_at`**: for
+   `AS_OF_TIMESTAMP`, `normalized_effective_at` must equal
+   `snapshot_time_at`. This makes the documented derivation a DB invariant.
+3. **Starter seeding condition:** seed only while the user has **no**
+   `is_system` category (archived ones count). An archived starter is never
+   resurrected; seeding uses a partial-index UPSERT, so concurrent first
+   requests seed once.
+4. **Malformed path ids return 404**, not 422. This matches "unknown ids
+   return 404" and avoids revealing anything.
+5. **New error code 422 `SNAPSHOT_DATE_MISMATCH`** for an AS_OF instant whose
+   local date (in `snapshot_timezone`) differs from `snapshot_date`.
+6. **`GET .../snapshots?limit=` (1..500, default 100)**, added to bound the
+   response.
+7. **Snapshot balances are signed.** Overdrafts are allowed (a numeric(14,2)
+   range check only). Profile `safety_buffer_inr` stays non-negative.
+8. **AS_OF in the UI** sends the exact instant (`toISOString()`), the
+   datetime-local date, and the **browser** timezone. START/END modes send
+   only the date, so the server applies the profile timezone.
+9. **Snapshot creation locks the account `FOR SHARE`** in the RLS
+   transaction, so a concurrent archive cannot interleave with the
+   archived check.
+10. **`EXECUTE` on the trigger function is revoked from `PUBLIC`.** Triggers
+    still fire, and nobody can call the function directly.
+11. **Lockout test setup** again uses the test-only bootstrap superuser (see
+    Milestone 2 deviation 1).
+12. **API timestamps are rendered in UTC (`Z`)** for every resource,
+    including `GET`/`PATCH /me`, which previously echoed the DB session
+    offset (`+05:30`). The instant is unchanged. The frontend parses ISO
+    strings and is unaffected.
+13. `init-roles.sh` is unchanged. Nothing from Milestone 4+ was added: no
+    transactions, transfers, `snapshot_transaction_decisions`, CSV import,
+    budgets, recurrence, goals, STS, EMI, deletion worker, credit-card
+    sub-ledgers or multi-currency.
+
+### Milestone 3 verification (2026-12-14, PostgreSQL 16.16)
+
+The same extracted official EDB binaries were reused (no re-download).
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256`) and newly generated passwords. `init-roles.sh` (unchanged)
+ran with `exit=0`.
+
+| Check | Result |
+|-------|--------|
+| `SELECT version()` | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 76 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 76 source files |
+| `uv run alembic downgrade 0002_user_profiles_and_rls` → `upgrade head` → `current` | **PASS**: `0003 → 0002`, `0002 → 0003`; `0003_accounts_categories_snapshots (head)` |
+| `uv run pytest -v` (unit + integration, real PG 16.16) | **PASS**: **400 passed** (238 before Milestone 3; 162 new: `test_m3_schema_rls` 36, `test_accounts_api` 36, `test_categories_api` 7, `test_m3_schemas` 57, `test_snapshot_rules` 26). Includes the Alembic round trip head → 0002 → head → 0001 → head → base → head |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 74 tests in 11 files (44 before Milestone 3) |
+| `npm run build` | **PASS** |
+| Live smoke: uvicorn + real PG 16.16 + loopback JWKS (ephemeral ES256 key) | `/health` 200; `/accounts` with no token: 401. A creates an account: 201 `MISSING`; duplicate name (other case): 409 `ACCOUNT_NAME_CONFLICT`. END_OF_DAY snapshot for yesterday (IST): 201 `"125000.50"`, rank 3, `…T18:29:59.999999Z`. START_OF_DAY 3 days ahead: 422 `SNAPSHOT_BOUNDARY_IN_FUTURE`. Account then `FRESH`. Categories: 14 seeded, still 14 on the second call. B: GET and POST-snapshot on A's account both 404; B's list is empty. After `deletion_requested_at` was set: A gets 403 `ACCOUNT_DELETION_IN_PROGRESS` on accounts and categories, B still 200. JWKS fetched once. **0** JWT fragments in the uvicorn log |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+
+Fixes made during verification:
+
+- SQLAlchemy 2.1 deprecates `.distinct(col)`, which became a 500 under
+  warnings-as-errors. It now uses `postgresql.distinct_on`.
+- An Alembic test held a lock that blocked the `version_num` `ALTER`. The
+  `ALTER` is now conditional, and the test rolls back between steps.
+- The concurrent-seeding test leaked TestClient engines (a `ResourceWarning`
+  during a later test's setup). It now shares one client across threads.
+
+## Verification: 2026-12-13, Windows 11 development machine
+
+Environment:
+
+- Python 3.12.16 (uv 0.13.10); Node 24.22.0 / npm 11.19.1.
+- A throwaway **PostgreSQL 16.16** server, from the official EDB Windows
+  binaries `postgresql-16.16-1-windows-x64-binaries.zip` (SHA-256
+  `5c0d06f3d26a929ecb36dd931409f1e51a4181355794a259b90aae8bffc57a9f`).
+  - It ran from a scratch folder **outside** the repository on
+    `127.0.0.1:55432`, with `initdb -A scram-sha-256`.
+  - Its bootstrap superuser was `fde_bootstrap_admin`, and all passwords
+    were generated per run.
+  - The server was stopped and its data, binaries and credentials were
+    deleted afterwards.
+- Docker was not available, so `init-roles.sh` ran through Git Bash with
+  `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`, the same way the CI idempotency
+  step runs it.
+
+| Check | Result |
+|-------|--------|
+| `init-roles.sh` with `FDE_DELETION_OPERATOR_PASSWORD` unset | **Fails closed**: `exit=1`, `required role password variable(s) missing or empty: FDE_DELETION_OPERATOR_PASSWORD`. No roles or schema created |
+| `init-roles.sh` with `FDE_API_ROLE_PASSWORD=""` | **Fails closed**: `exit=1`, same message for `FDE_API_ROLE_PASSWORD` |
+| `init-roles.sh` (all four passwords) | **PASS**: `exit=0` |
+| `init-roles.sh` again | **PASS** (idempotent): `exit=0` |
+| Drift test: membership manually set back to `INHERIT TRUE`, then `init-roles.sh` | **PASS**: converged back to `inherit_option=f, set_option=t` |
+| Catalog after bootstrap | 7 roles + `anon`/`authenticated`; NOLOGIN roles have no password; no SUPERUSER/BYPASSRLS; `app` owned by `fde_migrator`; ACL grants `USAGE` only to the 5 frozen roles |
+| `uv run ruff check .` | **PASS**: All checks passed |
+| `uv run ruff format --check .` | **PASS**: 35 files already formatted (36 after the final audit cleanup) |
+| `uv run mypy` (strict) | **PASS**: no issues in 35 source files (36 after the final audit cleanup) |
+| `uv run alembic upgrade head` (fde_migrator) | **PASS**: `-> 0001_baseline_app_schema` |
+| `uv run pytest` (unit + integration, real PG 16.16) | **PASS**: 84 passed (first verification); **86 passed** after the final audit cleanup (fresh PG 16.16 server, same official zip, SHA-256 re-checked) |
+| Role catalog after cleanup | `rolinherit = f` for `fde_api_role`, `fde_deletion_worker`, `fde_deletion_operator`; `t` for `fde_migrator` and the 3 NOLOGIN roles; `fde_api_role → fde_rls_user`: `inherit_option = f`, `set_option = t` |
+| Manual drift test after cleanup | The 3 roles and the membership altered to `INHERIT`; `init-roles.sh` re-run (`exit=0`) restored `rolinherit = f` and `f`/`t` |
+| `uv run alembic downgrade base` / `current` / `upgrade head` / `current` | **PASS**: empty after downgrade; `0001_baseline_app_schema (head)` after upgrade |
+| Catalog after migrations | `app.alembic_version` (+ its PK index) owned by `fde_migrator`; **zero** relations in `public` |
+| `npm run lint` / `npm run typecheck` / `npm test` / `npm run build` | **PASS** / **PASS** / **PASS**: 11 tests / **PASS** |
+| Live: `GET /api/v1/health` (uvicorn, `fde_api_role`) | **200** `{"status":"ok","database":"connected","environment":"local",…}` with `X-Request-ID`; CORS echoes `http://localhost:5173` |
+| Live: CORS preflight from `https://evil.example.com` | **400** `Disallowed CORS origin` (no `Access-Control-Allow-Origin`) |
+| Live: browser UI (Vite dev server, `http://localhost:5173`) | Title, tagline and "Backend healthy · database connected · environment local" |
+| Live: PostgreSQL stopped, then `GET /api/v1/health` | **503** `DATABASE_UNAVAILABLE` envelope; request id echoed; log records only `error_type: OperationalError` |
+| Live: browser UI with the database down | "Backend unavailable: Database connectivity check failed." with `DATABASE_UNAVAILABLE · request <id>` |
+| Password scan of logs and repository | No generated password found anywhere |
+
+### Milestone 2 verification (2026-12-13, fresh PostgreSQL 16.16 server)
+
+The same official zip was used, with its SHA-256 re-checked (`5c0d06f3…57a9f`).
+The server ran on `127.0.0.1:55432` with newly generated passwords.
+`init-roles.sh` ran with `exit=0`.
+
+| Check | Result |
+|-------|--------|
+| `uv run ruff check .` | **PASS**: All checks passed |
+| `uv run ruff format --check .` | **PASS**: 51 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 51 source files |
+| `uv run alembic downgrade base` → `upgrade head` → `current` | **PASS**: runs `0001` then `0002`; `0002_user_profiles_and_rls (head)` |
+| `uv run pytest -v` (unit + integration, real PG 16.16) | **PASS**: **238 passed** (86 before Milestone 2) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 44 tests in 7 files (11 before Milestone 2) |
+| `npm run build` | **PASS** |
+| Live smoke: uvicorn + real PG 16.16 + loopback JWKS server (ephemeral ES256 key) | `/health` 200 unauthenticated. `/me` with no token, an expired token or the wrong `aud`: 401. Valid token A: 200 with defaults. `PATCH` `"2500.5"` returned `"2500.50"`. `PATCH` `user_id`: 422. Token B sees only its own default row. After `deletion_requested_at` was set: A gets 403 on `GET` and `PATCH`, B still 200. JWKS fetched once over HTTP (then cached). **0** JWT fragments in the uvicorn log |
+| Browser sign-in against a real Supabase project | **NOT RUN** (no Supabase project credentials in this environment). Covered by unit tests with a fake auth gateway |
+| Password scan (repository + scratch logs, 531 files) | **0** generated passwords found |
+| Cleanup | Server stopped (`pg_ctl stop`); ports 8000, 54399 and 55432 free; 0 `postgres` processes. Data directory, credentials file, live-smoke keys and tokens, and the downloaded zip were deleted. The extracted PG 16.16 binaries are **kept** in the scratch folder outside the repository, for Milestone 3 |
+
+Fixes made during verification:
+
+- `hide_input_in_errors=True`, so an invalid `DATABASE_URL` no longer prints
+  its password in validation errors.
+- Uvicorn's ANSI `color_message` is no longer added to JSON log lines.
+
+Each fix has a unit test.
+
+### Not verified
+
+| Check | Status |
+|-------|--------|
+| `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
+| CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
+| GitHub Actions workflow as a whole | NOT RUN (not a git repository; nothing pushed) |
+
+## Acceptance tests AT-01 to AT-54
+
+**All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
+Milestones 1–3 verified only the bootstrap, role, authentication, RLS,
+profile, account, category and snapshot checks listed above; those are not
+substitutes for the frozen `AT-*` definitions.
+
+## Open items
+
+1. First CI run once the repository is pushed. Record the result here.
+2. Confirm how `init-roles.sh` maps onto the "6-phase PG 16 provisioning" in
+   ADR-0007 against the frozen text.
+3. Add the two frozen architecture source files to `docs/architecture/`
+   verbatim (currently ABSENT), then re-check the ADR register and docs
+   against them.
+4. Exercise browser sign-in, sign-up and sign-out against a real Supabase
+   project (needs `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` and
+   `SUPABASE_URL`).
+5. Milestone 11: define how the deletion pipeline sets
+   `deletion_requested_at` given `FORCE ROW LEVEL SECURITY` (see deviation 1),
+   and how it removes accounts, categories and snapshots (no application role
+   has `DELETE`).
+6. Confirm against frozen v1.3 the Milestone 3 choices marked as deviations
+   above (especially the `version_num` widening and the starter category list).

@@ -1,0 +1,5 @@
+# Shell scripts run inside Linux containers: they must keep LF endings.
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.ico binary

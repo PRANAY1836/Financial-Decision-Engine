@@ -1,0 +1,52 @@
+# Security & Privacy
+
+> **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
+
+## Implemented in Milestones 1–3
+
+| Control | Where | Verified by |
+|---------|-------|-------------|
+| No committed secrets; `.env*` ignored except `.env.example` (placeholders only) | `.gitignore`, `.env.example` | Repository scan (see PROJECT_STATUS) |
+| Role passwords only from env vars or Docker secrets (`*_FILE`); bootstrap fails if any is missing | `infra/postgres/init-roles.sh` | CI step "init-roles.sh fails closed" |
+| Passwords passed to psql with `\getenv` (kept off the command line) and quoted with `format('%L')` | `init-roles.sh` | Code review; integration tests authenticate each role |
+| NOLOGIN roles have `PASSWORD NULL` | `init-roles.sh` | `tests/integration/test_roles.py` (reads `pg_authid`) |
+| `fde_api_role` → `fde_rls_user` membership is `WITH INHERIT FALSE, SET TRUE`: no `fde_rls_user` privilege without `SET LOCAL ROLE` (fail-closed check in bootstrap) | `init-roles.sh` | `test_bootstrap_invariants.py` |
+| Role-level `NOINHERIT` on `fde_api_role`, `fde_deletion_worker`, `fde_deletion_operator` (set on creation, converged on every run, fail-closed check); `fde_migrator` stays `INHERIT` | `init-roles.sh` | `test_bootstrap_invariants.py::test_runtime_login_roles_are_noinherit`, `test_bootstrap_drift.py` |
+| No SUPERUSER or BYPASSRLS on any application role | `init-roles.sh` (fail-closed DO block) | `test_bootstrap_invariants.py` |
+| `app` revoked from `PUBLIC`, `anon`, `authenticated` | `init-roles.sh` | `test_bootstrap_invariants.py` |
+| Database port bound to `127.0.0.1` only | `docker-compose.yml` | Inspection |
+| Runtime uses `fde_api_role` only; the migrator URL is never read by the app | `app/core/config.py`, `app/db/session.py` | `test_health.py` asserts the role |
+| CORS: explicit origins, wildcards rejected, no credentials | `app/core/config.py`, `app/main.py` | `tests/unit/test_config.py`, `test_cors.py` |
+| Redacted JSON logs (URL credentials, bearer tokens, secret-looking keys, sensitive headers); uvicorn access log disabled | `app/core/logging.py` | `tests/unit/test_logging.py` |
+| Error responses never leak exception text or connection details | `app/core/errors.py`, `health.py` | `test_errors.py`, `test_health.py` |
+| `X-Request-ID` validated to block header and log injection | `app/core/middleware.py` | `test_errors.py` |
+| OpenAPI and docs disabled in production | `app/main.py` | Inspection |
+| CI credentials generated per run (`openssl rand`) and masked | `.github/workflows/ci.yml` | Workflow |
+| **M2:** Supabase JWTs verified locally against the cached JWKS (`{SUPABASE_URL}/auth/v1/.well-known/jwks.json`). Only `RS256`/`ES256`; `none`, `HS256` (including public-key-as-HMAC-secret confusion) and any other `alg` rejected. `exp`, `iss`, `aud == authenticated` and a canonical UUID `sub` are required. A key's own algorithm must match the token header | `app/core/auth.py` | `tests/unit/test_auth.py` (19 rejected token kinds × GET/PATCH) |
+| **M2:** JWKS cache: TTL `JWKS_CACHE_TTL_SECONDS` (default 600). At most one forced refresh per 30 s for an unknown `kid`; concurrent misses coalesce under a lock. Back-off after a failed fetch; stale keys keep working. Symmetric (`oct`) and non-signing keys are ignored. HTTPS required (http only for loopback); response capped at 256 KiB | `app/core/auth.py`, `app/core/config.py` | `test_auth.py` cache tests, loopback HTTP fetch test |
+| **M2:** `401 UNAUTHORIZED` envelope (`WWW-Authenticate: Bearer`) for every auth failure. Only a reason code is logged; the raw token and claims never are | `app/api/deps.py` | `test_auth.py` asserts no token fragment in the response or logs; live smoke (0 fragments in the uvicorn log) |
+| **M2:** Per-transaction RLS binding: `SET LOCAL ROLE fde_rls_user` + `set_config('app.current_user_id', uid, true)` before any query; no connection-level state | `app/db/rls.py`, `app/api/deps.py` | `test_me_api.py::test_pooled_connection_never_leaks_role_or_user_between_requests` |
+| **M2:** `app.user_profiles`: RLS enabled **and forced**, single owner-isolation policy for `fde_rls_user`, fail-closed when `app.current_user_id` is unset or empty; only `fde_rls_user` has `SELECT, INSERT, UPDATE` (no `DELETE`) | Alembic `0002_user_profiles_and_rls` | `tests/integration/test_user_profiles_rls.py` |
+| **M2:** Account-deletion lockout: every authenticated route depends on `get_active_profile`, which returns `403 ACCOUNT_DELETION_IN_PROGRESS` when `deletion_requested_at` is set | `app/api/deps.py`, `app/services/profiles.py` | `test_me_api.py::test_deletion_lockout_blocks_get_and_patch` |
+| **M2:** `PATCH /api/v1/me` accepts only the 5 updatable fields (`extra="forbid"`). Money is a decimal string (JSON floats rejected); timezone must be an IANA name | `app/api/v1/schemas/profile.py` | `tests/unit/test_profile_schema.py`, `test_me_api.py` |
+| **M2:** Browser uses Supabase **only for Auth**. The raw client is not exported, and ESLint forbids importing `@supabase/*` outside `src/auth/gateway.ts`. Only the public anon key is used in the browser | `frontend/src/auth/gateway.ts`, `frontend/eslint.config.js` | ESLint (verified with a probe file) |
+| **M3:** `app.accounts`, `app.categories`, `app.balance_snapshots`: RLS **enabled and forced**. Each has one owner-isolation policy for `fde_rls_user` (same `USING`/`WITH CHECK`), fail-closed when `app.current_user_id` is unset or empty. Grants: `SELECT, INSERT, UPDATE` on accounts and categories; `SELECT, INSERT` only on snapshots (immutable history). No `DELETE` anywhere; `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated` | Alembic `0003_accounts_categories_snapshots` | `tests/integration/test_m3_schema_rls.py` (catalog, policies, privileges for every role, isolation, no DELETE, snapshots not updatable, cross-user insert rejected by policy) |
+| **M3:** Tenant-safe composite FK `balance_snapshots (user_id, account_id) → accounts (user_id, id)`: a snapshot can never point at another user's account, even for the superuser (RI checks bypass RLS, so the composite key is what enforces it) | `0003` | `test_composite_fk_rejects_a_snapshot_on_another_users_account`, `test_composite_fk_holds_even_for_the_superuser` (23503) |
+| **M3:** IDOR: a foreign, unknown or malformed account/category id gives **404** `NOT_FOUND` (never 403), because the RLS-scoped lookup finds nothing. Snapshot creation locks the account row `FOR SHARE` inside the RLS transaction | `app/api/deps.py::parse_resource_id`, services | `test_accounts_api.py` / `test_categories_api.py` IDOR tests (GET, PATCH, POST/GET snapshots as user B); live smoke |
+| **M3:** Write-time future-boundary trigger: `SECURITY INVOKER`, `SET search_path = ''`, schema-qualified `pg_catalog.clock_timestamp()`, `EXECUTE` revoked from `PUBLIC`. It raises SQLSTATE `FDE01`, which the API maps to 422 without leaking DB text | `0003`, `app/services/snapshots.py`, `app/db/errors.py` | `test_m3_schema_rls.py` (trigger definition, direct SQL `now() + interval '1 minute'`, UPDATE path); `test_accounts_api.py::test_database_trigger_rejection_is_translated_to_422` |
+| **M3:** Lockout covers every Milestone 3 route (403 `ACCOUNT_DELETION_IN_PROGRESS`) | `ActiveProfile` dependency on each route | `test_deletion_lockout_blocks_every_milestone_3_route` (9 routes) |
+| **M3:** The browser still never queries tables directly. Accounts, snapshots and categories go only through the FastAPI client with a Bearer token; money stays a decimal string end to end | `frontend/src/lib/apiClient.ts` | `resourcesApi.test.ts`, panel tests |
+
+## Test-only credential
+
+`TEST_ADMIN_DATABASE_URL` (the local bootstrap superuser) is read **only** by
+the integration tests. It is the only way to prove that NOLOGIN roles have no
+password, because `pg_authid` is superuser-only. The application never reads it.
+
+## Not yet implemented
+
+Data deletion pipeline and the route that sets `deletion_requested_at`
+(Milestone 11; it must also remove accounts, categories and snapshots, which
+no application role can delete today); rate limiting; security headers at the hosting edge (M12).
+Browser sign-in against a real Supabase project has not been exercised
+(no project credentials in this environment). *Privacy requirements pending transcription from frozen v1.3.*

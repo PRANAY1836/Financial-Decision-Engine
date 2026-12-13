@@ -1,0 +1,170 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import App from './App.tsx';
+import { fakeAuthGateway, TEST_SESSION } from './test/fakeAuthGateway.ts';
+
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  });
+}
+
+describe('App shell', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+  });
+
+  it('renders the title and tagline and shows loading first', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
+    render(<App />);
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Financial Decision Engine' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Know before you spend')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking backend health');
+  });
+
+  it('shows the healthy state from /api/v1/health', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          status: 'ok',
+          database: 'connected',
+          environment: 'local',
+          request_id: 'abc-12345678',
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+
+    expect(await screen.findByText(/Backend healthy/)).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('database connected');
+    expect(screen.getByRole('status')).toHaveTextContent('local');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/health',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('shows the error envelope message when the backend returns 503', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse(503, {
+            error: {
+              code: 'DATABASE_UNAVAILABLE',
+              message: 'Database connectivity check failed.',
+              details: null,
+              request_id: 'req-503-0001',
+            },
+          }),
+        ),
+      ),
+    );
+    render(<App />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Database connectivity check failed.');
+    expect(alert).toHaveTextContent('DATABASE_UNAVAILABLE');
+    expect(alert).toHaveTextContent('req-503-0001');
+  });
+
+  it('shows a network error when the backend cannot be reached', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+    );
+    render(<App />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('The API could not be reached.');
+    expect(alert).toHaveTextContent('NETWORK_ERROR');
+  });
+});
+
+describe('App authentication shell', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_API_BASE_URL', 'http://localhost:8000');
+  });
+
+  function routedFetch() {
+    return vi.fn((url: string) =>
+      Promise.resolve(
+        url.endsWith('/health')
+          ? jsonResponse(200, {
+              status: 'ok',
+              database: 'connected',
+              environment: 'local',
+              request_id: 'abc-12345678',
+            })
+          : url.includes('/accounts') || url.includes('/categories')
+            ? jsonResponse(200, [])
+            : jsonResponse(200, {
+              user_id: TEST_SESSION.userId,
+              display_name: null,
+              timezone: 'Asia/Kolkata',
+              currency_code: 'INR',
+              safety_buffer_inr: '0.00',
+              default_horizon_days: 30,
+              default_income_certainty: 'CONFIRMED_ONLY',
+              created_at: '2026-12-13T10:00:00Z',
+              updated_at: '2026-12-13T10:00:00Z',
+            }),
+      ),
+    );
+  }
+
+  it('explains that sign-in is not configured without Supabase settings', () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={null} />);
+    expect(screen.getByText(/Sign-in is not configured/)).toBeInTheDocument();
+  });
+
+  it('shows the sign-in form when signed out, keeping the health indicator', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={fakeAuthGateway(null).gateway} />);
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(await screen.findByText(/Backend healthy/)).toBeInTheDocument();
+  });
+
+  it('shows the signed-in tabs, opens Accounts first and switches tabs', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const accountsTab = await screen.findByRole('tab', { name: 'Accounts & Balances' });
+    expect(accountsTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Accounts & Balances' })).toBeInTheDocument();
+    expect(await screen.findByText(/No accounts yet/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Categories' }));
+    expect(screen.getByRole('tab', { name: 'Categories' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Categories' })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/categories?include_archived=true',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('shows the profile panel and signs out when signed in', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    const fake = fakeAuthGateway(TEST_SESSION);
+    render(<App authGateway={fake.gateway} />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Profile' }));
+    expect(await screen.findByRole('heading', { name: 'Profile & Defaults' })).toBeInTheDocument();
+    expect(screen.getByText(TEST_SESSION.email ?? '')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(fake.gateway.signOut).toHaveBeenCalledTimes(1);
+  });
+});
