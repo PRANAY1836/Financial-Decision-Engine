@@ -67,6 +67,17 @@ InrAmount = Annotated[
     _INR_OUTPUT_SCHEMA,
 ]
 
+# Strictly positive amount (a transaction or transfer: direction carries the sign).
+PositiveInrAmount = Annotated[
+    Decimal,
+    BeforeValidator(_parse_inr),
+    Field(gt=0, le=MAX_INR),
+    _INR_FIELD,
+    _INR_INPUT_SCHEMA,
+    _INR_OUTPUT,
+    _INR_OUTPUT_SCHEMA,
+]
+
 # Amount that can never be negative (e.g. the profile's safety buffer).
 NonNegativeInrAmount = Annotated[
     Decimal,

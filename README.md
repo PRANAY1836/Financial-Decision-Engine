@@ -57,9 +57,22 @@ To reset the database, run `docker compose down -v` and then `docker compose up 
 ```bash
 cd backend
 uv sync                                   # create .venv and install pinned deps (uv.lock)
-uv run alembic upgrade head               # as fde_migrator via DIRECT_DATABASE_URL
+cd ..
+set -a; . ./.env; set +a                  # POSTGRES_*, DIRECT_DATABASE_URL, ...
+PGHOST=localhost PGPORT=5432 PGPASSWORD="$POSTGRES_PASSWORD" \
+  bash infra/postgres/run-migrations.sh upgrade head
+cd backend
 uv run uvicorn app.main:create_app --factory --reload --port 8000
 ```
+
+Always migrate through `infra/postgres/run-migrations.sh` (it needs `bash` and
+a PostgreSQL 16 `psql` on the host). Revision `0004` creates the transfer
+validator function as `fde_integrity_validator`, which needs a temporary
+`fde_migrator` membership (`WITH INHERIT FALSE, SET TRUE`). The script grants
+it before Alembic runs and always revokes it afterwards, even when the
+migration fails, then checks that nothing is left behind. A bare
+`uv run alembic upgrade head` stops at revision `0004` with "permission denied
+to set role" and leaves the database at `0003`.
 
 Check it with `curl -i http://localhost:8000/api/v1/health`:
 
@@ -67,7 +80,8 @@ Check it with `curl -i http://localhost:8000/api/v1/health`:
 {"status":"ok","database":"connected","environment":"local","request_id":"…"}
 ```
 
-Authenticated routes (`/api/v1/me`, `/api/v1/accounts`, `/api/v1/categories`) need `SUPABASE_URL` (the API
+Authenticated routes (`/api/v1/me`, `/api/v1/accounts`, `/api/v1/categories`,
+`/api/v1/transactions`, `/api/v1/transfers`) need `SUPABASE_URL` (the API
 verifies Supabase access tokens locally against
 `{SUPABASE_URL}/auth/v1/.well-known/jwks.json`; RS256/ES256 only). The
 frontend needs `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for sign-in;
@@ -93,10 +107,16 @@ The page shows the title, the tagline and a live backend health indicator.
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
-uv run alembic upgrade head
-uv run pytest                            # unit + integration (needs the database from step 2)
+uv run pytest                            # unit + integration (needs the database from step 2
+                                         # and psql on PATH; migrates via run-migrations.sh)
 uv run pytest -m "not integration"       # unit tests only, no database
-uv run alembic downgrade base && uv run alembic upgrade head   # migration round trip
+```
+
+Migration round trip (from the repository root, environment as in step 3):
+
+```bash
+bash infra/postgres/run-migrations.sh downgrade base
+bash infra/postgres/run-migrations.sh upgrade head
 ```
 
 ### Frontend (`cd frontend`)
@@ -117,8 +137,11 @@ pull request:
   1. Generates disposable per-run credentials.
   2. Proves that `init-roles.sh` fails when a password is missing.
   3. Starts PostgreSQL 16 through `docker compose` and re-runs bootstrap to check it is idempotent.
-  4. Runs Ruff, Ruff format, Mypy, `alembic upgrade head` and Pytest against the real database.
-  5. Runs an Alembic downgrade/upgrade round trip.
+  4. Runs Ruff, Ruff format and Mypy, then migrates to head through
+     `infra/postgres/run-migrations.sh`.
+  5. Runs Pytest against the real database.
+  6. Runs a downgrade/upgrade round trip through the same script (to `0003`, `0002`,
+     `0001` and `base`), then checks that no `fde_integrity_validator` membership is left.
 - **frontend**: ESLint, `tsc --noEmit`, Vitest and `vite build`.
 
 ## Notes

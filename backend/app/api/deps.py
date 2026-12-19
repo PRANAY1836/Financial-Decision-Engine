@@ -16,7 +16,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Request
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.auth import (
@@ -27,6 +27,7 @@ from app.core.auth import (
     extract_bearer_token,
 )
 from app.core.errors import AppError
+from app.db.errors import TRANSFER_INTEGRITY_VIOLATION_SQLSTATE, sqlstate
 from app.db.rls import bind_rls_context
 from app.models.user_profile import UserProfile
 from app.services.errors import not_found
@@ -72,17 +73,30 @@ def get_rls_session(request: Request, user: CurrentUser) -> Iterator[Session]:
     exception (including 403/422 errors raised by the endpoint).
     """
     factory: sessionmaker[Session] = request.app.state.session_factory
-    with factory() as session, session.begin():
-        try:
-            bind_rls_context(session, user.user_id)
-        except OperationalError:
-            logger.warning("database unavailable for authenticated request")
+    try:
+        with factory() as session, session.begin():
+            try:
+                bind_rls_context(session, user.user_id)
+            except OperationalError:
+                logger.warning("database unavailable for authenticated request")
+                raise AppError(
+                    status_code=503,
+                    code="DATABASE_UNAVAILABLE",
+                    message="Database is unavailable.",
+                ) from None
+            yield session
+    except DBAPIError as exc:
+        # The deferred transfer validator (ADR-0006) runs at COMMIT. The services
+        # always write a transfer and both legs together, so reaching this is a
+        # server bug; the whole transaction has already been rolled back.
+        if sqlstate(exc) == TRANSFER_INTEGRITY_VIOLATION_SQLSTATE:
+            logger.error("transfer integrity violation at commit; transaction rolled back")
             raise AppError(
-                status_code=503,
-                code="DATABASE_UNAVAILABLE",
-                message="Database is unavailable.",
+                status_code=500,
+                code="TRANSFER_INTEGRITY_VIOLATION",
+                message="The transfer could not be saved consistently; nothing was changed.",
             ) from None
-        yield session
+        raise
 
 
 # scope="function": commit/rollback finishes before the response is sent, so

@@ -50,9 +50,13 @@ class CategoryRepository:
         )
         return self._session.execute(statement).scalar_one()
 
-    def get(self, user_id: UUID, category_id: UUID) -> Category | None:
+    def get(self, user_id: UUID, category_id: UUID, *, lock: bool = False) -> Category | None:
+        statement = select(Category).where(Category.user_id == user_id, Category.id == category_id)
+        if lock:
+            # Blocks a concurrent archive until this transaction ends.
+            statement = statement.with_for_update(read=True)
         return self._session.execute(
-            select(Category).where(Category.user_id == user_id, Category.id == category_id)
+            statement.execution_options(populate_existing=True)
         ).scalar_one_or_none()
 
     def list_for_user(

@@ -2,7 +2,15 @@
 
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import accounts, categories, health, me
+from app.api.v1.endpoints import (
+    accounts,
+    categories,
+    health,
+    me,
+    snapshot_decisions,
+    transactions,
+    transfers,
+)
 
 API_V1_PREFIX = "/api/v1"
 
@@ -11,3 +19,6 @@ api_router.include_router(health.router)
 api_router.include_router(me.router)
 api_router.include_router(accounts.router)
 api_router.include_router(categories.router)
+api_router.include_router(transactions.router)
+api_router.include_router(transfers.router)
+api_router.include_router(snapshot_decisions.router)

@@ -1,4 +1,9 @@
-"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline, M2 profiles, M3 tables)."""
+"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline .. M4 transactions).
+
+Every upgrade and downgrade goes through infra/postgres/run-migrations.sh, like
+CI: revision 0004 needs the wrapper's temporary fde_integrity_validator
+membership, which the wrapper always revokes again.
+"""
 
 from __future__ import annotations
 
@@ -8,10 +13,13 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
+
+from tests.integration.migrations import migrate, run_migrations, wrapper_log
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-HEAD = "0003_accounts_categories_snapshots"
+HEAD = "0004_transactions_transfers_decisions"
+M3 = "0003_accounts_categories_snapshots"
 M2 = "0002_user_profiles_and_rls"
 BASELINE = "0001_baseline_app_schema"
 HEAD_TABLES = {
@@ -20,6 +28,14 @@ HEAD_TABLES = {
     "accounts": "fde_migrator",
     "categories": "fde_migrator",
     "balance_snapshots": "fde_migrator",
+    "transfers": "fde_migrator",
+    "transactions": "fde_migrator",
+    "snapshot_transaction_decisions": "fde_migrator",
+}
+M3_TABLES = {
+    name: owner
+    for name, owner in HEAD_TABLES.items()
+    if name not in {"transfers", "transactions", "snapshot_transaction_decisions"}
 }
 
 
@@ -84,13 +100,29 @@ def _forced_rls_tables(conn: Connection) -> set[str]:
     return {r.relname for r in rows}
 
 
+def _validator_memberships(conn: Connection) -> int:
+    count = conn.execute(
+        text(
+            "SELECT count(*) FROM pg_catalog.pg_auth_members am "
+            "WHERE am.roleid = 'fde_integrity_validator'::regrole "
+            "AND am.member = 'fde_migrator'::regrole"
+        )
+    ).scalar_one()
+    assert isinstance(count, int)
+    return count
+
+
 def _assert_head(conn: Connection) -> None:
     conn.rollback()
     assert _versions(conn) == [HEAD]
     assert _app_tables(conn) == HEAD_TABLES
-    assert _policies(conn) == 4
+    # 1 (profiles) + 3 (M3) + 3 owner policies + 2 validator read policies (M4).
+    assert _policies(conn) == 9
     assert _forced_rls_tables(conn) == set(HEAD_TABLES) - {"alembic_version"}
-    assert _app_functions(conn) == ["trg_reject_future_snapshot_boundary"]
+    assert _app_functions(conn) == [
+        "trg_reject_future_snapshot_boundary",
+        "trg_verify_transfer_balance",
+    ]
     # Revision ids longer than Alembic's default varchar(32) fit (widened by 0003).
     width = conn.execute(
         text(
@@ -101,17 +133,41 @@ def _assert_head(conn: Connection) -> None:
     ).scalar_one()
     assert width == 64
     assert _public_relations(conn) == 0
+    assert _validator_memberships(conn) == 0
     conn.rollback()  # never hold catalog/version-table locks across a migration
 
 
+def _assert_m3(conn: Connection) -> None:
+    conn.rollback()
+    assert _versions(conn) == [M3]
+    assert _app_tables(conn) == M3_TABLES
+    assert _policies(conn) == 4
+    assert _app_functions(conn) == ["trg_reject_future_snapshot_boundary"]
+    assert _validator_memberships(conn) == 0
+    conn.rollback()
+
+
 def test_upgrade_downgrade_upgrade_round_trip(
-    alembic_config: Config, migrator_conn: Connection
+    db_env: dict[str, str], alembic_config: Config, migrator_conn: Connection
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    # Milestone 3 alone: back to Milestone 2 and forward again.
-    command.downgrade(alembic_config, M2)
+    # Milestone 4 alone: down to 0003 (drops the validator-owned function) and up.
+    migrate(db_env, "downgrade", M3)
+    _assert_m3(migrator_conn)
+
+    # Without the wrapper's temporary membership, fde_migrator cannot switch to
+    # fde_integrity_validator, so 0004 fails and is rolled back completely.
+    with pytest.raises(DBAPIError, match="permission denied to set role"):
+        command.upgrade(alembic_config, "head")
+    _assert_m3(migrator_conn)
+
+    migrate(db_env, "upgrade", "head")
+    _assert_head(migrator_conn)
+
+    # Milestones 3-4: back to Milestone 2 and forward again.
+    migrate(db_env, "downgrade", M2)
     migrator_conn.rollback()
     assert _versions(migrator_conn) == [M2]
     assert _app_tables(migrator_conn) == {
@@ -125,27 +181,43 @@ def test_upgrade_downgrade_upgrade_round_trip(
         text("ALTER TABLE app.alembic_version ALTER COLUMN version_num TYPE varchar(32)")
     )
     migrator_conn.commit()
-    command.upgrade(alembic_config, "head")
+    migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    command.downgrade(alembic_config, BASELINE)
+    migrate(db_env, "downgrade", BASELINE)
     migrator_conn.rollback()
     assert _versions(migrator_conn) == [BASELINE]
     assert _app_tables(migrator_conn) == {"alembic_version": "fde_migrator"}
     assert _policies(migrator_conn) == 0
     migrator_conn.rollback()
 
-    command.upgrade(alembic_config, "head")
+    migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    command.downgrade(alembic_config, "base")
+    migrate(db_env, "downgrade", "base")
     migrator_conn.rollback()
     assert _versions(migrator_conn) == []
     assert _app_tables(migrator_conn) == {"alembic_version": "fde_migrator"}
+    assert _validator_memberships(migrator_conn) == 0
     migrator_conn.rollback()
 
-    command.upgrade(alembic_config, "head")
+    migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
+
+
+def test_failed_migration_still_revokes_the_temporary_membership(
+    db_env: dict[str, str], migrator_conn: Connection
+) -> None:
+    migrate(db_env, "upgrade", "head")
+    result = run_migrations(db_env, "upgrade", "no_such_revision")
+    log = wrapper_log(result)
+    assert result.returncode != 0
+    # The EXIT trap ran the revoke and the fail-closed verification anyway.
+    assert any("post-migration: verified" in line for line in log), log
+    assert any("migration failed" in line for line in log), log
+    migrator_conn.rollback()
+    assert _validator_memberships(migrator_conn) == 0
+    assert _versions(migrator_conn) == [HEAD]
 
 
 def test_upgrade_refuses_non_migrator_role(

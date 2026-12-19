@@ -37,6 +37,17 @@ class BalanceSnapshotRepository:
         )
         return self._session.execute(statement).scalar_one()
 
+    def get_on_account(
+        self, user_id: UUID, account_id: UUID, snapshot_id: UUID
+    ) -> BalanceSnapshot | None:
+        return self._session.execute(
+            select(BalanceSnapshot).where(
+                BalanceSnapshot.user_id == user_id,
+                BalanceSnapshot.account_id == account_id,
+                BalanceSnapshot.id == snapshot_id,
+            )
+        ).scalar_one_or_none()
+
     def list_for_account(
         self, user_id: UUID, account_id: UUID, *, limit: int
     ) -> list[BalanceSnapshot]:

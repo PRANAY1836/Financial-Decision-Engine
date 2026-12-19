@@ -48,7 +48,7 @@ Never verified anywhere: GitHub Actions (nothing pushed), Docker Compose path
   **complete unedited output** into logs.
 - **Gates**
   - Backend (in `backend/`): `uv run ruff check .`, `uv run ruff format --check .`,
-    `uv run mypy`, `uv run alembic upgrade head`, `uv run pytest -v`.
+    `uv run mypy`, `bash infra/postgres/run-migrations.sh upgrade head` (from the repo root; since M4), `uv run pytest -v`.
   - Frontend (in `frontend/`): `npm run lint`, `npm run typecheck`, `npm test`,
     `npm run build`.
 - **Report format the user expects** at the end of a milestone:

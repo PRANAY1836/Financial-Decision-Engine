@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.config import normalize_database_url
+from tests.integration.migrations import current_versions, head_revision, migrate
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -42,27 +39,18 @@ def migrator_conn(db_env: dict[str, str]) -> Iterator[Connection]:
     yield from connect(db_env["DIRECT_DATABASE_URL"])
 
 
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-
-
-def alembic_config_for(direct_url: str) -> Config:
-    config = Config(str(BACKEND_DIR / "alembic.ini"))
-    config.attributes["configure_logger"] = False  # keep pytest's logging intact
-    os.environ["DIRECT_DATABASE_URL"] = direct_url
-    return config
-
-
 @pytest.fixture
 def migrated(db_env: dict[str, str]) -> None:
-    """Database at Alembic head (as fde_migrator); cheap no-op when already there."""
-    previous = os.environ.get("DIRECT_DATABASE_URL")
-    try:
-        command.upgrade(alembic_config_for(db_env["DIRECT_DATABASE_URL"]), "head")
-    finally:
-        if previous is None:
-            os.environ.pop("DIRECT_DATABASE_URL", None)
-        else:
-            os.environ["DIRECT_DATABASE_URL"] = previous
+    """Database at Alembic head; cheap no-op when it already is.
+
+    Migrations run through infra/postgres/run-migrations.sh (revision 0004
+    needs its temporary fde_integrity_validator membership).
+    """
+    for admin in connect(db_env["TEST_ADMIN_DATABASE_URL"]):
+        at_head = current_versions(admin) == [head_revision()]
+        admin.rollback()
+    if not at_head:
+        migrate(db_env, "upgrade", "head")
 
 
 @pytest.fixture

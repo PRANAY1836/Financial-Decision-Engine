@@ -1,6 +1,6 @@
 # API Contracts
 
-> **Provenance:** Written in Milestone 1, extended in Milestones 2 and 3. The endpoints below are implemented and covered by tests.
+> **Provenance:** Written in Milestone 1, extended in Milestones 2, 3 and 4. The endpoints below are implemented and covered by tests.
 
 Base path: `/api/v1` (Architecture v1.3 foundation invariant). Every response
 carries an `X-Request-ID` header. A valid client-supplied value (8–128 chars of
@@ -64,7 +64,8 @@ auto-provisioned on the first authenticated call.
 ## Conventions (all authenticated routes)
 
 - **Timestamps** are ISO 8601 in UTC (`...Z`), from Milestone 3 on, for every
-  resource including `/me`. Calendar dates (`snapshot_date`) are `YYYY-MM-DD`.
+  resource including `/me`. Calendar dates (`snapshot_date`, `txn_date`,
+  `transfer_date`) are `YYYY-MM-DD`.
 - **Money** (`*_inr`) is a decimal **string** with exactly two places
   (`"125000.50"`), never a JSON number. On input, a plain decimal string
   (`^-?\d+(\.\d+)?$`, at most 2 places) or an integer is accepted. JSON
@@ -243,3 +244,108 @@ the 14 starter categories:
 Seeding is idempotent and safe when several first requests arrive at once.
 Archived starters are not re-created.
 
+## Transactions (Milestone 4)
+
+```json
+{
+  "id": "…",
+  "account_id": "…",
+  "category_id": "…",
+  "transfer_id": null,
+  "txn_type": "EXPENSE",
+  "direction": "DEBIT",
+  "amount_inr": "1250.50",
+  "txn_date": "2026-12-10",
+  "txn_time_at": "2026-12-10T09:00:00Z",
+  "merchant_or_title": "Big Basket",
+  "note": null,
+  "status": "POSTED",
+  "voided_at": null,
+  "void_reason": null,
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+- `amount_inr` is always **positive** (`> 0`, at most `999999999999.99`); the
+  sign is carried by `direction`. The client never sends `direction`: the API
+  derives it (`EXPENSE` → `DEBIT`; `INCOME`, `REFUND` → `CREDIT`; transfer legs
+  `TRANSFER_OUT` → `DEBIT`, `TRANSFER_IN` → `CREDIT`).
+- Transactions are **voided, never deleted** (there is no `DELETE` route, and
+  no database role has `DELETE`).
+- Transfer legs (`TRANSFER_OUT`/`TRANSFER_IN`, with `transfer_id`) appear in
+  the list but are created and voided only through `/transfers`.
+- Category rule: `EXPENSE` and `REFUND` need an `EXPENSE` category; `INCOME`
+  needs an `INCOME` category. The category is optional (null = uncategorised).
+- Dates are accepted from `2000-01-01` to `2999-12-31`; there is no
+  future-date restriction (pending and planned entries are allowed).
+- An archived account blocks **new** transactions only. Existing ones on it
+  can still be edited and voided.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/transactions` | `{account_id, txn_type: EXPENSE\|INCOME\|REFUND, amount_inr, txn_date, merchant_or_title (1–160, trimmed), category_id?, txn_time_at? (with offset), note? (≤ 280), status?: POSTED\|PENDING (default POSTED)}` | **201** transaction | 404 (account or category unknown or another user's), 409 `ACCOUNT_ARCHIVED`, 409 `CATEGORY_ARCHIVED`, 422 `CATEGORY_KIND_MISMATCH`, 422 (`TRANSFER_OUT`/`TRANSFER_IN`, `direction`, non-positive or float amount, `VOIDED`, …) |
+| `GET /api/v1/transactions` | `?account_id`, `?category_id`, `?txn_type`, `?status`, `?from_date`, `?to_date` (inclusive), `?include_voided=false`, `?limit=1..200` (default 50), `?offset≥0` (default 0) | **200** list ordered by `txn_date DESC, created_at DESC, id DESC` | 422 (bad enum, malformed id, `from_date > to_date`, limit out of range) |
+| `GET /api/v1/transactions/{transaction_id}` | | **200** transaction | 404 |
+| `PATCH /api/v1/transactions/{transaction_id}` | any of `amount_inr`, `category_id` (nullable), `txn_date`, `txn_time_at` (nullable), `merchant_or_title`, `note` (nullable), `status: POSTED\|PENDING`; at least one | **200** transaction | 404, 409 `TRANSFER_MANAGED_SEPARATELY`, 409 `TRANSACTION_VOIDED`, 409 `CATEGORY_ARCHIVED`, 422 `CATEGORY_KIND_MISMATCH`, 422 (other fields such as `txn_type`, `account_id`, nulls for required fields) |
+| `POST /api/v1/transactions/{transaction_id}/void` | optional `{void_reason?: ≤ 200}` | **200** transaction (`status: VOIDED`, `voided_at`) | 404, 409 `TRANSFER_MANAGED_SEPARATELY`, 409 `TRANSACTION_ALREADY_VOIDED` |
+
+`include_voided=false` hides `VOIDED` rows; an explicit `?status=VOIDED`
+wins and lists only voided rows.
+
+## Transfers (Milestone 4)
+
+```json
+{
+  "id": "…",
+  "from_account_id": "…",
+  "to_account_id": "…",
+  "amount_inr": "5000.00",
+  "transfer_date": "2026-12-11",
+  "transfer_time_at": null,
+  "note": null,
+  "status": "POSTED",
+  "voided_at": null,
+  "out_transaction_id": "…",
+  "in_transaction_id": "…",
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/transfers` | `{from_account_id, to_account_id, amount_inr, transfer_date, transfer_time_at?, note?}` | **201** transfer. In one database transaction: the header, a `TRANSFER_OUT`/`DEBIT` leg on the source ("Transfer to {to}") and a `TRANSFER_IN`/`CREDIT` leg on the destination ("Transfer from {from}") | 404 (either account unknown or another user's), 409 `ACCOUNT_ARCHIVED` (either side), 422 (same account twice, non-positive amount, …), 500 `TRANSFER_INTEGRITY_VIOLATION` |
+| `GET /api/v1/transfers` | `?include_voided=false`, `?limit=1..200` (default 50), `?offset≥0` | **200** list ordered by `transfer_date DESC, created_at DESC, id DESC` | 422 |
+| `POST /api/v1/transfers/{transfer_id}/void` | optional `{void_reason?}` (applied to both legs) | **200** transfer (`status: VOIDED`). The header and both legs are voided atomically | 404, 409 `TRANSFER_ALREADY_VOIDED`, 500 `TRANSFER_INTEGRITY_VIOLATION` |
+
+**`500 TRANSFER_INTEGRITY_VIOLATION`**: the deferred database validator
+(SQLSTATE `FDE02`, see [DATA_MODEL.md](DATA_MODEL.md)) rejected the COMMIT, so
+nothing was saved. The API's own writes always produce a balanced transfer,
+so this means a server bug, not a client error. The database text is never
+returned.
+
+## Snapshot transaction decisions (Milestone 4)
+
+Whether a transaction on the same account is already reflected in a balance
+snapshot ([ADR-0001](decisions/ADR-0001.md)).
+
+```json
+{
+  "id": "…",
+  "account_id": "…",
+  "snapshot_id": "…",
+  "transaction_id": "…",
+  "decision": "EXCLUDED_FROM_SNAPSHOT",
+  "reason": "after cutoff",
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+| Method & path | Body | Success | Errors |
+|---------------|------|---------|--------|
+| `PUT /api/v1/accounts/{account_id}/snapshots/{snapshot_id}/decisions/{transaction_id}` | `{decision: INCLUDED_IN_SNAPSHOT\|EXCLUDED_FROM_SNAPSHOT, reason?: ≤ 200}` | **200** decision (insert, or replace the existing one; the `id` is kept) | 404 (account, snapshot or transaction unknown, another user's, or not on this account), 422 |
+| `GET /api/v1/accounts/{account_id}/snapshots/{snapshot_id}/decisions` | | **200** list ordered by `created_at, id` | 404 |
+
+Voided transactions may still carry a decision.

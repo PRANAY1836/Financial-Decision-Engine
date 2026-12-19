@@ -108,24 +108,59 @@ jobs:
         working-directory: backend
         run: uv run mypy
 
-      - name: Alembic upgrade head (fde_migrator via DIRECT_DATABASE_URL)
-        working-directory: backend
-        run: uv run alembic upgrade head
+      # The runner's PostgreSQL 16 client drives run-migrations.sh (admin phases)
+      # and the integration tests that call it.
+      - name: PostgreSQL 16 client
+        run: |
+          set -euo pipefail
+          if ! psql --version | grep -q ' 16\.'; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q postgresql-client-16
+            echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+          fi
+          psql --version
+
+      # v1.3.1 Section 1.2: pre-migration GRANT (INHERIT FALSE, SET TRUE), alembic
+      # as fde_migrator, then an always-run REVOKE + fail-closed verification.
+      - name: Migrate to head via run-migrations.sh
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: ${{ env.POSTGRES_USER }}
+          PGPASSWORD: ${{ env.POSTGRES_PASSWORD }}
+        run: bash infra/postgres/run-migrations.sh upgrade head
 
       - name: Pytest (unit + integration against PostgreSQL 16)
         working-directory: backend
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: ${{ env.POSTGRES_USER }}
+          PGPASSWORD: ${{ env.POSTGRES_PASSWORD }}
         run: uv run pytest
 
-      - name: Alembic downgrade / upgrade smoke
-        working-directory: backend
+      - name: Alembic downgrade / upgrade round trip via run-migrations.sh
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: ${{ env.POSTGRES_USER }}
+          PGPASSWORD: ${{ env.POSTGRES_PASSWORD }}
         run: |
-          uv run alembic downgrade 0002_user_profiles_and_rls
-          uv run alembic upgrade head
-          uv run alembic downgrade 0001_baseline_app_schema
-          uv run alembic upgrade head
-          uv run alembic downgrade base
-          uv run alembic upgrade head
-          uv run alembic current
+          set -euo pipefail
+          migrate() { bash infra/postgres/run-migrations.sh "$@"; }
+          migrate downgrade 0003_accounts_categories_snapshots
+          migrate upgrade head
+          migrate downgrade 0002_user_profiles_and_rls
+          migrate upgrade head
+          migrate downgrade 0001_baseline_app_schema
+          migrate upgrade head
+          migrate downgrade base
+          migrate upgrade head
+          migrate current
+          # Fail closed: the temporary membership must never outlive a run.
+          lingering="$(psql -X -At -d "$POSTGRES_DB" -c \
+            "SELECT count(*) FROM pg_auth_members WHERE roleid = 'fde_integrity_validator'::regrole AND member = 'fde_migrator'::regrole")"
+          test "$lingering" = "0"
 
       - name: Database logs on failure
         if: failure()

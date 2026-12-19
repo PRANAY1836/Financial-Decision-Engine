@@ -1,5 +1,5 @@
 /** Human-readable labels for API enums. */
-import type { AccountType, BalanceBasis, BoundaryMode } from './apiClient.ts';
+import type { AccountType, BalanceBasis, BoundaryMode, TxnStatus, TxnType } from './apiClient.ts';
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   BANK_SAVINGS: 'Savings account',
@@ -17,4 +17,18 @@ export const BOUNDARY_MODE_LABELS: Record<BoundaryMode, string> = {
 export const BALANCE_BASIS_LABELS: Record<BalanceBasis, string> = {
   AVAILABLE: 'Available balance',
   LEDGER: 'Ledger balance',
+};
+
+export const TXN_TYPE_LABELS: Record<TxnType, string> = {
+  EXPENSE: 'Expense',
+  INCOME: 'Income',
+  REFUND: 'Refund',
+  TRANSFER_OUT: 'Transfer out',
+  TRANSFER_IN: 'Transfer in',
+};
+
+export const TXN_STATUS_LABELS: Record<TxnStatus, string> = {
+  POSTED: 'Posted',
+  PENDING: 'Pending',
+  VOIDED: 'Voided',
 };

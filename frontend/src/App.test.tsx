@@ -105,7 +105,9 @@ describe('App authentication shell', () => {
               environment: 'local',
               request_id: 'abc-12345678',
             })
-          : url.includes('/accounts') || url.includes('/categories')
+          : url.includes('/accounts') ||
+              url.includes('/categories') ||
+              url.includes('/transactions')
             ? jsonResponse(200, [])
             : jsonResponse(200, {
               user_id: TEST_SESSION.userId,
@@ -150,6 +152,21 @@ describe('App authentication shell', () => {
     expect(await screen.findByRole('heading', { name: 'Categories' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/categories?include_archived=true',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('opens the Transactions tab', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Transactions' }));
+    expect(screen.getByRole('tab', { name: 'Transactions' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Transactions' })).toBeInTheDocument();
+    expect(await screen.findByText(/No transactions match/)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/transactions?limit=100',
       expect.objectContaining({ method: 'GET' }),
     );
   });

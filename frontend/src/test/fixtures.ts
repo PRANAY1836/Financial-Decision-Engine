@@ -1,4 +1,11 @@
-import type { Account, BalanceSnapshot, Category } from '../lib/apiClient.ts';
+import type {
+  Account,
+  BalanceSnapshot,
+  Category,
+  SnapshotTransactionDecision,
+  Transaction,
+  Transfer,
+} from '../lib/apiClient.ts';
 
 export type FetchFn = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -63,4 +70,61 @@ export function category(overrides: Partial<Category> = {}): Category {
 /** The JSON body a mocked fetch call sent (undefined when it sent none). */
 export function sentJson(init: RequestInit | undefined): unknown {
   return typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+}
+
+export function transaction(overrides: Partial<Transaction> = {}): Transaction {
+  return {
+    id: 'txn-1',
+    account_id: 'acc-1',
+    category_id: 'cat-1',
+    transfer_id: null,
+    txn_type: 'EXPENSE',
+    direction: 'DEBIT',
+    amount_inr: '1250.50',
+    txn_date: '2026-12-10',
+    txn_time_at: null,
+    merchant_or_title: 'Big Basket',
+    note: null,
+    status: 'POSTED',
+    voided_at: null,
+    void_reason: null,
+    created_at: '2026-12-10T09:00:00Z',
+    updated_at: '2026-12-10T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function transfer(overrides: Partial<Transfer> = {}): Transfer {
+  return {
+    id: 'trf-1',
+    from_account_id: 'acc-1',
+    to_account_id: 'acc-2',
+    amount_inr: '5000.00',
+    transfer_date: '2026-12-11',
+    transfer_time_at: null,
+    note: null,
+    status: 'POSTED',
+    voided_at: null,
+    out_transaction_id: 'leg-out',
+    in_transaction_id: 'leg-in',
+    created_at: '2026-12-11T09:00:00Z',
+    updated_at: '2026-12-11T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function decision(
+  overrides: Partial<SnapshotTransactionDecision> = {},
+): SnapshotTransactionDecision {
+  return {
+    id: 'dec-1',
+    account_id: 'acc-1',
+    snapshot_id: 'snap-1',
+    transaction_id: 'txn-1',
+    decision: 'INCLUDED_IN_SNAPSHOT',
+    reason: null,
+    created_at: '2026-12-12T09:00:00Z',
+    updated_at: '2026-12-12T09:00:00Z',
+    ...overrides,
+  };
 }

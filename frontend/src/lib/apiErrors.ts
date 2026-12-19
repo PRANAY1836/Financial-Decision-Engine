@@ -3,9 +3,16 @@ import {
   ACCOUNT_ARCHIVED,
   ACCOUNT_NAME_CONFLICT,
   ApiError,
+  CATEGORY_ARCHIVED,
+  CATEGORY_KIND_MISMATCH,
   CATEGORY_NAME_CONFLICT,
   SNAPSHOT_BOUNDARY_IN_FUTURE,
   SNAPSHOT_DATE_MISMATCH,
+  TRANSACTION_ALREADY_VOIDED,
+  TRANSACTION_VOIDED,
+  TRANSFER_ALREADY_VOIDED,
+  TRANSFER_INTEGRITY_VIOLATION,
+  TRANSFER_MANAGED_SEPARATELY,
   isAccountDeletionInProgress,
   isUnauthorized,
 } from './apiClient.ts';
@@ -14,9 +21,19 @@ const FRIENDLY: Record<string, string> = {
   [SNAPSHOT_BOUNDARY_IN_FUTURE]:
     'That balance is dated in the future. Record balances only for a moment that has already happened.',
   [SNAPSHOT_DATE_MISMATCH]: 'The time you chose does not fall on the chosen date.',
-  [ACCOUNT_ARCHIVED]: 'This account is archived. Unarchive it before recording a balance.',
+  [ACCOUNT_ARCHIVED]:
+    'This account is archived. Unarchive it before recording a balance or adding transactions.',
   [ACCOUNT_NAME_CONFLICT]: 'You already have an active account with this name.',
   [CATEGORY_NAME_CONFLICT]: 'You already have an active category of this kind with this name.',
+  [CATEGORY_ARCHIVED]: 'That category is archived. Choose an active category.',
+  [CATEGORY_KIND_MISMATCH]:
+    'That category does not fit this type: expenses and refunds use expense categories, income uses income categories.',
+  [TRANSFER_MANAGED_SEPARATELY]: 'This is part of a transfer. Void the transfer instead.',
+  [TRANSACTION_VOIDED]: 'This transaction is voided and can no longer be edited.',
+  [TRANSACTION_ALREADY_VOIDED]: 'This transaction is already voided.',
+  [TRANSFER_ALREADY_VOIDED]: 'This transfer is already voided.',
+  [TRANSFER_INTEGRITY_VIOLATION]:
+    'The transfer could not be saved consistently, so nothing was changed. Please try again.',
   VALIDATION_ERROR: 'Some values were not accepted. Check the form and try again.',
   NOT_FOUND: 'This item no longer exists.',
 };

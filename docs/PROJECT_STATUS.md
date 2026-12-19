@@ -1,14 +1,15 @@
 # Project Status
 
-_Last updated: 2026-12-14 (Milestone 3 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-20 (Milestone 4 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
 | M0: Architecture v1.3 + Final v1.3.1 Audit Addendum, ADR-0001 to 0010 | **Frozen** 2026-12-13 |
-| M1: Repository foundation | **Implemented and verified locally against PostgreSQL 16.16.** GitHub Actions has not run yet (not a git repository; nothing pushed) |
+| M1: Repository foundation | **Implemented and verified locally against PostgreSQL 16.16.** No GitHub Actions run has been recorded here yet |
 | M2: Authentication, ownership & PostgreSQL RLS | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: browser sign-in against a real Supabase project; GitHub Actions |
 | M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M4–M12 | Not started |
+| M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Not yet verified: GitHub Actions (the workflow change is uncommitted); the UI in a browser against a real Supabase project |
+| M5–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -126,6 +127,140 @@ _Last updated: 2026-12-14 (Milestone 3 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 4: what exists
+
+- **`infra/postgres/run-migrations.sh`**: the v1.3.1 Section 1.2 sequence
+  around every Alembic command.
+  - Pre-migration `GRANT fde_integrity_validator TO fde_migrator WITH ADMIN
+    FALSE, INHERIT FALSE, SET TRUE`.
+  - `alembic <args>` as `fde_migrator`.
+  - An `EXIT` trap that always revokes the membership, then fails closed
+    unless the catalog shows zero memberships, no validator `CREATE` on
+    `app`, and a correctly owned and hardened function.
+  - Used by CI, by the integration tests and for local development (README).
+- **Migration `0004_transactions_transfers_decisions`**:
+  - Creates `app.transfers`, `app.transactions` (PG16 column-list FK
+    `ON DELETE SET NULL (category_id)`, partial unique leg index, query
+    index) and `app.snapshot_transaction_decisions` (account-aware composite
+    FKs).
+  - Creates the validator-owned `SECURITY DEFINER` function
+    `app.trg_verify_transfer_balance()` (`search_path = ''`, `FDE02`) and
+    attaches it as `DEFERRABLE INITIALLY DEFERRED` constraint triggers on
+    transfers and transactions.
+  - Validator `SELECT` grants and RLS `SELECT` policies; `SELECT, INSERT,
+    UPDATE` for `fde_rls_user` (never `DELETE`); forced RLS.
+  - A fail-closed verification block and a clean downgrade (drops the
+    function as its owner).
+  - See [DATA_MODEL.md](DATA_MODEL.md).
+- **Backend:**
+  - Models; repositories; services for transactions (type-derived direction,
+    account and category checks, PATCH, atomic void), transfers (header +
+    two legs in one transaction, both accounts locked `FOR SHARE` in id order,
+    atomic void of header and legs) and snapshot decisions (upsert).
+  - 10 routes under `/transactions`, `/transfers` and
+    `/accounts/{id}/snapshots/{id}/decisions`, all with `CurrentUser` +
+    `RlsSession` + `ActiveProfile`.
+  - `PositiveInrAmount`.
+  - `get_rls_session` maps an `FDE02` raised at COMMIT to
+    `500 TRANSFER_INTEGRITY_VIOLATION`.
+  - See [API_CONTRACTS.md](API_CONTRACTS.md).
+- **Frontend:**
+  - Typed client functions for transactions, transfers and decisions, with
+    response shape guards.
+  - A "Transactions" tab: filters (account, type, show voided); a list with
+    `formatINR` amounts signed by direction plus type and status badges;
+    forms for expense, income or refund (only active accounts and matching
+    categories) and for transfers.
+  - Void with a confirmation dialog and optional reason (a transfer leg voids
+    its transfer). Friendly messages for every new error code.
+- **CI:**
+  - Installs or verifies the PostgreSQL 16 client.
+  - Migrates through `run-migrations.sh`; Pytest gets `PG*` variables for the
+    script.
+  - The round trip runs `0003` → head → `0002` → head → `0001` → head → base
+    → head through the script, then asserts zero lingering memberships.
+
+### Deviations and decisions (Milestone 4)
+
+1. **Validator context is fail-closed.** The function raises `FDE02` when
+   `app.current_user_id` is unset or belongs to another user, because RLS
+   would otherwise hide the rows it must check. Any change to transfer data
+   outside the owner's RLS transaction (including by the bootstrap superuser)
+   is rejected. The Milestone 11 deletion pipeline must take this into
+   account (Open item 7).
+2. **Temporary `EXECUTE` for `fde_migrator`.** PostgreSQL requires `EXECUTE`
+   on the trigger function to run `CREATE TRIGGER`. Inside revision `0004`,
+   the validator grants `EXECUTE` to `fde_migrator` and revokes it again
+   before the transaction commits. The revision and the wrapper both verify
+   that only the owner holds `EXECUTE`.
+3. **Membership options.** The brief's `WITH INHERIT FALSE, SET TRUE` is
+   written as `WITH ADMIN FALSE, INHERIT FALSE, SET TRUE`: no ADMIN OPTION,
+   made explicit. The post-phase revokes every grant of that membership
+   (`GRANTED BY` each grantor), not just the one it made.
+4. **Commit-time integrity failure → 500.** An `FDE02` can come only from a
+   server bug (the API always writes balanced transfers), so it is
+   `500 TRANSFER_INTEGRITY_VIOLATION`, not a 4xx. Nothing is saved.
+5. **Choices the brief left open:**
+   - Transaction create accepts `status` `POSTED` (default) or `PENDING`.
+   - Dates are bounded to 2000–2999, with no future-date restriction.
+   - PATCH and void stay allowed on archived accounts and categories; only
+     creation is blocked.
+   - `from_date > to_date` → 422.
+   - An explicit `status` filter overrides `include_voided`.
+   - Transfer leg titles are "Transfer to {to}" / "Transfer from {from}".
+   - Transfer void takes an optional `void_reason`, applied to both legs.
+   - The transfer response includes `out_transaction_id` /
+     `in_transaction_id`.
+   - Decisions always return 200 (upsert keeps the `id`) and are allowed on
+     voided transactions.
+   - Same-account transfers are rejected by the schema (422) as well as by a
+     database CHECK.
+6. **Integration tests migrate through the wrapper.** The `migrated` fixture
+   and `test_alembic.py` call `run-migrations.sh` (`FDE_ALEMBIC_PYTHON` =
+   the test interpreter), so integration tests now need `bash` and `psql`.
+   A bare in-process `alembic upgrade head` fails at `0004` ("permission
+   denied to set role") and changes nothing; a test asserts exactly this.
+7. **Shared friendly message.** The existing `ACCOUNT_ARCHIVED` message was
+   generalised ("…before recording a balance or adding transactions"),
+   because the same code now covers transactions and transfers.
+8. **Re-downloaded binaries.** The kept PostgreSQL 16.16 binaries were gone
+   from the scratch folder (every directory was empty). With the user's
+   approval, the official EDB zip was downloaded again and its SHA-256
+   checked (`5c0d06f3…bffc57a9f`, matching). Only `bin`, `lib` and `share`
+   were extracted.
+
+### Milestone 4 verification (2026-12-20, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256`) and newly generated passwords. `init-roles.sh` (unchanged)
+ran with `exit=0`.
+
+| Check | Result |
+|-------|--------|
+| `SELECT version()` | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004`; post-migration "verified (no lingering membership, no CREATE on app)" |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 96 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 96 source files |
+| `run-migrations.sh upgrade head` / `current` | **PASS**: `0004_transactions_transfers_decisions (head)`; membership revoked and verified after each run |
+| `uv run pytest -v` (unit + integration, real PG 16.16) | **PASS**: **514 passed** in 179.85 s (400 before Milestone 4; 114 new: `test_m4_schema_rls` 45, `test_transactions_api` 32, `test_m4_schemas` 36, `test_alembic` +1). Includes the round trip head → 0003 → (in-process upgrade refused) → head → 0002 → head → 0001 → head → base → head, all through `run-migrations.sh` |
+| Catalog: `pg_proc` | `app.trg_verify_transfer_balance()` owner `fde_integrity_validator`, `prosecdef = t`, `proconfig = {"search_path=\"\""}`, `EXECUTE` held by the owner only; `PUBLIC`, `fde_migrator` and `fde_rls_user` have no `EXECUTE` |
+| Catalog: memberships / schema | `fde_migrator` in `fde_integrity_validator`: **0**; validator `CREATE` on `app`: **f** |
+| Catalog: privileges | `fde_rls_user`: `SELECT, INSERT, UPDATE`, `DELETE = f` on all three tables; validator: `SELECT` on transfers and transactions only |
+| Catalog: FK action | `fk_transactions_user_id_category_id_categories`: `confdeltype = n`, `confdelsetcols = {4}` (`category_id`), `ON DELETE SET NULL (category_id)` |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 114 tests in 14 files (74 before Milestone 4) |
+| `npm run build` | **PASS** |
+| Live API smoke over HTTP | **NOT RUN** for M4 (the 32 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+
+Fixes made during verification:
+
+- `PLR0913`/`PLR0917`: decision ids are passed as one `DecisionKey`, and
+  the list endpoints keep an explained `noqa` (one parameter per query filter).
+- A test expected JSON integer amounts to be rejected. They are accepted by
+  design (M3 money type); the test now uses a float.
 
 ## Milestone 3: what exists
 
@@ -329,14 +464,15 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole | NOT RUN (not a git repository; nothing pushed) |
+| GitHub Actions workflow as a whole (including the M4 `run-migrations.sh` steps) | NOT RUN in this session (the M4 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–3 verified only the bootstrap, role, authentication, RLS,
-profile, account, category and snapshot checks listed above; those are not
-substitutes for the frozen `AT-*` definitions.
+Milestones 1–4 verified only the bootstrap, role, authentication, RLS,
+profile, account, category, snapshot, transaction, transfer and decision
+checks listed above; those are not substitutes for the frozen `AT-*`
+definitions.
 
 ## Open items
 
@@ -355,3 +491,8 @@ substitutes for the frozen `AT-*` definitions.
    has `DELETE`).
 6. Confirm against frozen v1.3 the Milestone 3 choices marked as deviations
    above (especially the `version_num` widening and the starter category list).
+7. Milestone 11: delete transfers and their legs inside the owner's RLS
+   context (or extend the validator for the deletion executor), because the
+   deferred validator rejects transfer changes without `app.current_user_id`.
+8. Confirm against frozen v1.3 the Milestone 4 choices listed under
+   "Deviations and decisions (Milestone 4)", especially items 1–5.

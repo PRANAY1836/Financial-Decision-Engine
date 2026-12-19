@@ -2,16 +2,21 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Current state (Milestone 3)
+## Current state (Milestone 4)
 
-- Schema `app`, owned by `fde_migrator`, holds five tables, all owned by
-  `fde_migrator`: `app.alembic_version` (Alembic), `app.user_profiles`
-  (revision `0002_user_profiles_and_rls`), and `app.accounts`,
-  `app.categories` and `app.balance_snapshots` (revision
-  `0003_accounts_categories_snapshots`).
+- Schema `app`, owned by `fde_migrator`, holds eight tables, all owned by
+  `fde_migrator`:
+  - `app.alembic_version` (Alembic);
+  - `app.user_profiles` (revision `0002_user_profiles_and_rls`);
+  - `app.accounts`, `app.categories` and `app.balance_snapshots` (revision
+    `0003_accounts_categories_snapshots`);
+  - `app.transfers`, `app.transactions` and `app.snapshot_transaction_decisions`
+    (revision `0004_transactions_transfers_decisions`).
+- Two functions: `app.trg_reject_future_snapshot_boundary()` (owned by
+  `fde_migrator`, M3) and `app.trg_verify_transfer_balance()` (owned by
+  **`fde_integrity_validator`**, M4).
 - Schema `public` holds no relations.
-- No transaction, transfer, budget, recurrence or deletion tables exist yet
-  (Milestone 4+).
+- No budget, recurrence, import, goal or deletion tables exist yet (Milestone 5+).
 - Revision `0003` widens `app.alembic_version.version_num` from Alembic's
   default `varchar(32)` to `varchar(64)`, because its id is 34 characters long.
   The widening is conditional (skipped when already wide) and is kept on
@@ -30,7 +35,7 @@ Every role below is `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSR
 | `fde_deletion_operator` | yes | **`NOINHERIT`** | yes | no | No table privileges |
 | `fde_rls_user` | no | `INHERIT` (PostgreSQL default, not changed) | yes | no | No password |
 | `fde_deletion_executor` | no | `INHERIT` (default, not changed) | yes | no | No password |
-| `fde_integrity_validator` | no | `INHERIT` (default, not changed) | yes | no | No password |
+| `fde_integrity_validator` | no | `INHERIT` (default, not changed) | yes | no (only inside revision `0004`, revoked before it commits) | No password. **M4:** owns `app.trg_verify_transfer_balance()`; `SELECT` on `app.transfers` and `app.transactions` only, through its own RLS SELECT policies |
 | `anon`, `authenticated` | no | `INHERIT` (default, not changed) | **revoked** | no | Supabase parity; no password |
 | `PUBLIC` | n/a | n/a | **revoked** | no | |
 
@@ -247,9 +252,162 @@ higher `cutoff_rank` wins.
 
 `snapshot_age_days` is the age in whole days, rounded down.
 
+## Milestone 4 tables (revision `0004_transactions_transfers_decisions`)
+
+All three tables follow the Milestone 3 pattern: `REVOKE ALL` from
+`PUBLIC`/`anon`/`authenticated`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, one
+`<table>_owner_isolation` policy (`AS PERMISSIVE FOR ALL TO fde_rls_user`,
+`USING` and `WITH CHECK` both the fail-closed `app.current_user_id` predicate),
+and `UNIQUE (user_id, id)`.
+
+| Table | `fde_rls_user` privileges | `fde_integrity_validator` | Why |
+|-------|---------------------------|---------------------------|-----|
+| `app.transfers` | `SELECT, INSERT, UPDATE` | `SELECT` + `transfers_integrity_validator_read` | Voided, never deleted ([ADR-0009](decisions/ADR-0009.md)) |
+| `app.transactions` | `SELECT, INSERT, UPDATE` | `SELECT` + `transactions_integrity_validator_read` | Voided, never deleted |
+| `app.snapshot_transaction_decisions` | `SELECT, INSERT, UPDATE` | none | A decision is replaced, never deleted |
+
+**No role has `DELETE`** on any of them. The validator's policies are
+`AS PERMISSIVE FOR SELECT TO fde_integrity_validator USING (<same predicate>)`,
+so even the validator sees only the current user's rows.
+
+### `app.transfers`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id` | `uuid` | PK, `gen_random_uuid()` |
+| `user_id` | `uuid` | FK → `user_profiles (user_id)` |
+| `from_account_id`, `to_account_id` | `uuid` | Composite FKs `(user_id, *_account_id) → accounts (user_id, id)`; `CHECK (from_account_id <> to_account_id)` |
+| `amount_inr` | `numeric(14,2)` | `CHECK (amount_inr > 0)` |
+| `transfer_date` | `date` | |
+| `transfer_time_at` | `timestamptz` | nullable |
+| `note` | `varchar(280)` | nullable |
+| `status` | `varchar(20)` | `POSTED` (default) or `VOIDED` |
+| `voided_at` | `timestamptz` | set exactly when `status = 'VOIDED'` (CHECK) |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+Index `ix_transfers_user_id_transfer_date (user_id, transfer_date DESC, created_at DESC, id DESC)`.
+
+### `app.transactions`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id` | `uuid` | PK |
+| `user_id` | `uuid` | NOT NULL; shared by every composite FK |
+| `account_id` | `uuid` | `(user_id, account_id) → accounts (user_id, id)` |
+| `category_id` | `uuid` | nullable; `(user_id, category_id) → categories (user_id, id) ON DELETE SET NULL (category_id)` |
+| `transfer_id` | `uuid` | nullable; `(user_id, transfer_id) → transfers (user_id, id)` |
+| `txn_type` | `varchar(20)` | `EXPENSE`, `INCOME`, `REFUND`, `TRANSFER_OUT`, `TRANSFER_IN` |
+| `direction` | `varchar(10)` | `DEBIT` for `EXPENSE`/`TRANSFER_OUT`; `CREDIT` for `INCOME`/`REFUND`/`TRANSFER_IN` (CHECK) |
+| `amount_inr` | `numeric(14,2)` | `CHECK (amount_inr > 0)`; the sign is carried by `direction` |
+| `txn_date` | `date` | |
+| `txn_time_at` | `timestamptz` | nullable |
+| `merchant_or_title` | `varchar(160)` | |
+| `note` | `varchar(280)` | nullable |
+| `status` | `varchar(20)` | `POSTED` (default), `PENDING` or `VOIDED`; transfer legs only `POSTED`/`VOIDED` |
+| `voided_at` | `timestamptz` | set exactly when `status = 'VOIDED'` |
+| `void_reason` | `varchar(200)` | only when voided |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+- `ck_transactions_transfer_link`: transfer types need `transfer_id` and no
+  category; other types must have no `transfer_id`.
+- `UNIQUE (user_id, account_id, id)`: the target of the decision FK.
+- **PostgreSQL 15+ column-list FK action** `ON DELETE SET NULL (category_id)`:
+  deleting a category clears only `category_id`. Without the column list,
+  `SET NULL` would also try to null `user_id` (NOT NULL, shared by the other
+  composite FKs) and fail. Catalog: `pg_constraint.confdeltype = 'n'`,
+  `confdelsetcols` = `{category_id}`. No application role can delete a
+  category today; this protects the future deletion pipeline.
+- Partial unique index `ux_transactions_user_id_transfer_id_txn_type
+  (user_id, transfer_id, txn_type) WHERE transfer_id IS NOT NULL`: at most one
+  `TRANSFER_OUT` and one `TRANSFER_IN` per transfer.
+- Query index `ix_transactions_user_id_account_id_txn_date
+  (user_id, account_id, txn_date DESC, created_at DESC, id DESC)`.
+
+### `app.snapshot_transaction_decisions` ([ADR-0001](decisions/ADR-0001.md))
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id` | `uuid` | PK |
+| `user_id`, `account_id` | `uuid` | |
+| `snapshot_id` | `uuid` | `(user_id, account_id, snapshot_id) → balance_snapshots (user_id, account_id, id)` |
+| `transaction_id` | `uuid` | `(user_id, account_id, transaction_id) → transactions (user_id, account_id, id)` |
+| `decision` | `varchar(30)` | `INCLUDED_IN_SNAPSHOT` or `EXCLUDED_FROM_SNAPSHOT` |
+| `reason` | `varchar(200)` | nullable |
+| `created_at`, `updated_at` | `timestamptz` | |
+
+`UNIQUE (user_id, snapshot_id, transaction_id)`: one decision per pair (the
+API upserts). Both FKs include `account_id`, so a decision can never pair a
+snapshot on account A with a transaction on account B, whichever
+`account_id` the row claims (23503).
+
+### Deferred transfer validator ([ADR-0006](decisions/ADR-0006.md))
+
+`app.trg_verify_transfer_balance()` is `plpgsql`, `SECURITY DEFINER`,
+`SET search_path = ''`, owned by `fde_integrity_validator`, with `EXECUTE`
+held by its owner only (no `PUBLIC`, no migrator, no runtime role). It is
+attached as two constraint triggers:
+
+```sql
+CREATE CONSTRAINT TRIGGER transfers_verify_transfer_balance
+    AFTER INSERT OR UPDATE OR DELETE ON app.transfers
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    EXECUTE FUNCTION app.trg_verify_transfer_balance();
+-- and transactions_verify_transfer_balance on app.transactions
+```
+
+At COMMIT, for every transfer touched by the transaction, it checks:
+
+- there are exactly two legs;
+- one is `TRANSFER_OUT` / `DEBIT` on `from_account_id`;
+- one is `TRANSFER_IN` / `CREDIT` on `to_account_id`;
+- both match the header's `amount_inr`, `transfer_date` and `status`.
+
+Anything else raises SQLSTATE **`FDE02`** with message
+`TRANSFER_INTEGRITY_VIOLATION`, and the whole transaction rolls back. Examples:
+a header without legs, one leg only, a mismatched amount, date or account,
+voiding one leg, voiding only the header, or changing only the header amount.
+A standalone transaction (`transfer_id IS NULL`) is not checked.
+
+**Fail-closed context:** the function reads the rows through RLS as the
+validator, so it can only see the owner's rows. It raises `FDE02` when
+`app.current_user_id` is unset or belongs to another user. Transfer data can
+therefore be changed only inside the owner's RLS transaction, even by the
+bootstrap superuser.
+
+### Provisioning (v1.3.1 Section 1.2: migration-time role switch)
+
+`infra/postgres/run-migrations.sh` wraps every Alembic command:
+
+1. **Pre-migration** (bootstrap superuser):
+   `GRANT fde_integrity_validator TO fde_migrator WITH ADMIN FALSE, INHERIT FALSE, SET TRUE`.
+   `fde_migrator` gains none of the validator's privileges; it can only
+   `SET ROLE` to it.
+2. **Migration**: `alembic <args>` as `fde_migrator` (`DIRECT_DATABASE_URL`).
+   Inside revision `0004`'s transaction:
+   1. `GRANT CREATE ON SCHEMA app TO fde_integrity_validator`.
+   2. `SET LOCAL ROLE fde_integrity_validator`: create the function.
+      `REVOKE ALL ON FUNCTION ... FROM PUBLIC`, plus a temporary
+      `GRANT EXECUTE ... TO fde_migrator` (PostgreSQL checks `EXECUTE` at
+      `CREATE TRIGGER` time). `RESET ROLE`.
+   3. `REVOKE CREATE ON SCHEMA app FROM fde_integrity_validator`.
+   4. Validator `SELECT` grants and policies; the two constraint triggers.
+   5. `SET LOCAL ROLE fde_integrity_validator`:
+      `REVOKE EXECUTE ... FROM fde_migrator`. `RESET ROLE`.
+   6. A fail-closed `DO` block re-checks the owner, `SECURITY DEFINER`, the
+      empty `search_path`, `EXECUTE` grantees and the absence of `CREATE`.
+3. **Post-migration** (bootstrap superuser; always, from an `EXIT` trap, even
+   after a failure): revoke every membership, then fail closed unless the
+   catalog shows zero `fde_migrator` memberships in `fde_integrity_validator`,
+   no `CREATE` on `app` for the validator, and (if the function exists) the
+   owner, `SECURITY DEFINER`, `search_path=""` and owner-only `EXECUTE`.
+
+`downgrade()` drops the triggers, policies and tables, then the function as
+its owner (`SET LOCAL ROLE fde_integrity_validator`). So downgrades go through
+the wrapper too.
+
 ## Planned entities (later milestones)
 
-`transactions`, `transfers`, `snapshot_transaction_decisions`, budgets,
-recurring rules and others: *pending transcription from frozen v1.3*. All
+Budgets, recurring rules, scheduled occurrences, CSV imports, savings goals and
+others: *pending transcription from frozen v1.3*. All
 will live in schema `app` (`Base.metadata` is pinned to `schema="app"` with a
 fixed naming convention).

@@ -488,3 +488,319 @@ export async function updateCategory(
   });
   return requireShape(body, isCategory, 'Category');
 }
+
+// --- /api/v1/transactions (Milestone 4) ----------------------------------------------
+
+export const TXN_TYPES = ['EXPENSE', 'INCOME', 'REFUND', 'TRANSFER_OUT', 'TRANSFER_IN'] as const;
+export type TxnType = (typeof TXN_TYPES)[number];
+/** Created and edited directly; transfer legs come only from /transfers. */
+export const STANDALONE_TXN_TYPES = ['EXPENSE', 'INCOME', 'REFUND'] as const;
+export type StandaloneTxnType = (typeof STANDALONE_TXN_TYPES)[number];
+export type TxnDirection = 'DEBIT' | 'CREDIT';
+export const TXN_STATUSES = ['POSTED', 'PENDING', 'VOIDED'] as const;
+export type TxnStatus = (typeof TXN_STATUSES)[number];
+export type EditableTxnStatus = Exclude<TxnStatus, 'VOIDED'>;
+
+export const CATEGORY_ARCHIVED = 'CATEGORY_ARCHIVED';
+export const CATEGORY_KIND_MISMATCH = 'CATEGORY_KIND_MISMATCH';
+export const TRANSFER_MANAGED_SEPARATELY = 'TRANSFER_MANAGED_SEPARATELY';
+export const TRANSACTION_VOIDED = 'TRANSACTION_VOIDED';
+export const TRANSACTION_ALREADY_VOIDED = 'TRANSACTION_ALREADY_VOIDED';
+export const TRANSFER_ALREADY_VOIDED = 'TRANSFER_ALREADY_VOIDED';
+export const TRANSFER_INTEGRITY_VIOLATION = 'TRANSFER_INTEGRITY_VIOLATION';
+
+/** Positive INR amount as a fixed two-decimal string. */
+const POSITIVE_INR_STRING = /^\d{1,12}\.\d{2}$/;
+
+export interface Transaction {
+  id: string;
+  account_id: string;
+  category_id: string | null;
+  transfer_id: string | null;
+  txn_type: TxnType;
+  /** Derived by the API from txn_type, never sent by the client. */
+  direction: TxnDirection;
+  /** Fixed two-decimal string, always positive; direction carries the sign. */
+  amount_inr: string;
+  txn_date: string;
+  txn_time_at: string | null;
+  merchant_or_title: string;
+  note: string | null;
+  status: TxnStatus;
+  voided_at: string | null;
+  void_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TransactionCreate {
+  account_id: string;
+  txn_type: StandaloneTxnType;
+  /** Decimal string with at most two decimal places, greater than zero. */
+  amount_inr: string;
+  /** YYYY-MM-DD. */
+  txn_date: string;
+  merchant_or_title: string;
+  category_id?: string;
+  txn_time_at?: string;
+  note?: string;
+  status?: EditableTxnStatus;
+}
+
+export interface TransactionUpdate {
+  amount_inr?: string;
+  category_id?: string | null;
+  txn_date?: string;
+  txn_time_at?: string | null;
+  merchant_or_title?: string;
+  note?: string | null;
+  status?: EditableTxnStatus;
+}
+
+export interface TransactionFilters {
+  accountId?: string;
+  categoryId?: string;
+  txnType?: TxnType;
+  status?: TxnStatus;
+  fromDate?: string;
+  toDate?: string;
+  includeVoided?: boolean;
+  /** 1–200, API default 50. */
+  limit?: number;
+  offset?: number;
+}
+
+function isPositiveInr(value: unknown): value is string {
+  return typeof value === 'string' && POSITIVE_INR_STRING.test(value);
+}
+
+function isTransaction(value: unknown): value is Transaction {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.account_id === 'string' &&
+    isNullableString(value.category_id) &&
+    isNullableString(value.transfer_id) &&
+    (TXN_TYPES as readonly unknown[]).includes(value.txn_type) &&
+    (value.direction === 'DEBIT' || value.direction === 'CREDIT') &&
+    isPositiveInr(value.amount_inr) &&
+    typeof value.txn_date === 'string' &&
+    isNullableString(value.txn_time_at) &&
+    typeof value.merchant_or_title === 'string' &&
+    isNullableString(value.note) &&
+    (TXN_STATUSES as readonly unknown[]).includes(value.status) &&
+    isNullableString(value.voided_at) &&
+    isNullableString(value.void_reason)
+  );
+}
+
+const transactionPath = (transactionId: string) =>
+  `/transactions/${encodeURIComponent(transactionId)}`;
+
+export async function listTransactions(
+  accessToken: string,
+  filters: TransactionFilters = {},
+  signal?: AbortSignal,
+): Promise<Transaction[]> {
+  const path = withQuery('/transactions', {
+    account_id: filters.accountId,
+    category_id: filters.categoryId,
+    txn_type: filters.txnType,
+    status: filters.status,
+    from_date: filters.fromDate,
+    to_date: filters.toDate,
+    include_voided: filters.includeVoided ? true : undefined,
+    limit: filters.limit,
+    offset: filters.offset,
+  });
+  const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
+  return requireList(body, isTransaction, 'Transactions');
+}
+
+export async function getTransaction(
+  accessToken: string,
+  transactionId: string,
+): Promise<Transaction> {
+  const body = await apiRequest(transactionPath(transactionId), { accessToken });
+  return requireShape(body, isTransaction, 'Transaction');
+}
+
+export async function createTransaction(
+  accessToken: string,
+  transaction: TransactionCreate,
+): Promise<Transaction> {
+  const body = await apiRequest('/transactions', {
+    method: 'POST',
+    accessToken,
+    body: transaction,
+  });
+  return requireShape(body, isTransaction, 'Transaction');
+}
+
+export async function updateTransaction(
+  accessToken: string,
+  transactionId: string,
+  changes: TransactionUpdate,
+): Promise<Transaction> {
+  const body = await apiRequest(transactionPath(transactionId), {
+    method: 'PATCH',
+    accessToken,
+    body: changes,
+  });
+  return requireShape(body, isTransaction, 'Transaction');
+}
+
+/** Voids (never deletes) a standalone transaction; transfer legs go through voidTransfer. */
+export async function voidTransaction(
+  accessToken: string,
+  transactionId: string,
+  voidReason?: string,
+): Promise<Transaction> {
+  const body = await apiRequest(`${transactionPath(transactionId)}/void`, {
+    method: 'POST',
+    accessToken,
+    ...(voidReason ? { body: { void_reason: voidReason } } : {}),
+  });
+  return requireShape(body, isTransaction, 'Transaction');
+}
+
+// --- /api/v1/transfers (Milestone 4) ----------------------------------------------------
+
+export type TransferStatus = 'POSTED' | 'VOIDED';
+
+export interface Transfer {
+  id: string;
+  from_account_id: string;
+  to_account_id: string;
+  amount_inr: string;
+  transfer_date: string;
+  transfer_time_at: string | null;
+  note: string | null;
+  status: TransferStatus;
+  voided_at: string | null;
+  out_transaction_id: string | null;
+  in_transaction_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TransferCreate {
+  from_account_id: string;
+  to_account_id: string;
+  amount_inr: string;
+  transfer_date: string;
+  transfer_time_at?: string;
+  note?: string;
+}
+
+function isTransfer(value: unknown): value is Transfer {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.from_account_id === 'string' &&
+    typeof value.to_account_id === 'string' &&
+    isPositiveInr(value.amount_inr) &&
+    typeof value.transfer_date === 'string' &&
+    isNullableString(value.transfer_time_at) &&
+    isNullableString(value.note) &&
+    (value.status === 'POSTED' || value.status === 'VOIDED') &&
+    isNullableString(value.voided_at) &&
+    isNullableString(value.out_transaction_id) &&
+    isNullableString(value.in_transaction_id)
+  );
+}
+
+export async function listTransfers(
+  accessToken: string,
+  options: { includeVoided?: boolean; limit?: number; offset?: number; signal?: AbortSignal } = {},
+): Promise<Transfer[]> {
+  const path = withQuery('/transfers', {
+    include_voided: options.includeVoided ? true : undefined,
+    limit: options.limit,
+    offset: options.offset,
+  });
+  const body = await apiRequest(path, {
+    accessToken,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  return requireList(body, isTransfer, 'Transfers');
+}
+
+/** Creates the transfer and both legs atomically. */
+export async function createTransfer(
+  accessToken: string,
+  transfer: TransferCreate,
+): Promise<Transfer> {
+  const body = await apiRequest('/transfers', { method: 'POST', accessToken, body: transfer });
+  return requireShape(body, isTransfer, 'Transfer');
+}
+
+/** Voids the transfer and both legs atomically. */
+export async function voidTransfer(
+  accessToken: string,
+  transferId: string,
+  voidReason?: string,
+): Promise<Transfer> {
+  const body = await apiRequest(`/transfers/${encodeURIComponent(transferId)}/void`, {
+    method: 'POST',
+    accessToken,
+    ...(voidReason ? { body: { void_reason: voidReason } } : {}),
+  });
+  return requireShape(body, isTransfer, 'Transfer');
+}
+
+// --- snapshot transaction decisions (Milestone 4) ---------------------------------------
+
+export type SnapshotDecision = 'INCLUDED_IN_SNAPSHOT' | 'EXCLUDED_FROM_SNAPSHOT';
+
+export interface SnapshotTransactionDecision {
+  id: string;
+  account_id: string;
+  snapshot_id: string;
+  transaction_id: string;
+  decision: SnapshotDecision;
+  reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function isDecision(value: unknown): value is SnapshotTransactionDecision {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.account_id === 'string' &&
+    typeof value.snapshot_id === 'string' &&
+    typeof value.transaction_id === 'string' &&
+    (value.decision === 'INCLUDED_IN_SNAPSHOT' || value.decision === 'EXCLUDED_FROM_SNAPSHOT') &&
+    isNullableString(value.reason)
+  );
+}
+
+const decisionsPath = (accountId: string, snapshotId: string) =>
+  `${accountPath(accountId)}/snapshots/${encodeURIComponent(snapshotId)}/decisions`;
+
+export async function listSnapshotDecisions(
+  accessToken: string,
+  accountId: string,
+  snapshotId: string,
+): Promise<SnapshotTransactionDecision[]> {
+  const body = await apiRequest(decisionsPath(accountId, snapshotId), { accessToken });
+  return requireList(body, isDecision, 'Decisions');
+}
+
+/** Records (or replaces) whether a transaction is already reflected in a snapshot. */
+export async function recordSnapshotDecision(
+  accessToken: string,
+  key: { accountId: string; snapshotId: string; transactionId: string },
+  decision: { decision: SnapshotDecision; reason?: string },
+): Promise<SnapshotTransactionDecision> {
+  const path = `${decisionsPath(key.accountId, key.snapshotId)}/${encodeURIComponent(key.transactionId)}`;
+  const body = await apiRequest(path, { method: 'PUT', accessToken, body: decision });
+  return requireShape(body, isDecision, 'Decision');
+}

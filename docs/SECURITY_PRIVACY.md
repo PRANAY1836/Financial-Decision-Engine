@@ -2,7 +2,7 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Implemented in Milestones 1–3
+## Implemented in Milestones 1–4
 
 | Control | Where | Verified by |
 |---------|-------|-------------|
@@ -36,6 +36,13 @@
 | **M3:** Write-time future-boundary trigger: `SECURITY INVOKER`, `SET search_path = ''`, schema-qualified `pg_catalog.clock_timestamp()`, `EXECUTE` revoked from `PUBLIC`. It raises SQLSTATE `FDE01`, which the API maps to 422 without leaking DB text | `0003`, `app/services/snapshots.py`, `app/db/errors.py` | `test_m3_schema_rls.py` (trigger definition, direct SQL `now() + interval '1 minute'`, UPDATE path); `test_accounts_api.py::test_database_trigger_rejection_is_translated_to_422` |
 | **M3:** Lockout covers every Milestone 3 route (403 `ACCOUNT_DELETION_IN_PROGRESS`) | `ActiveProfile` dependency on each route | `test_deletion_lockout_blocks_every_milestone_3_route` (9 routes) |
 | **M3:** The browser still never queries tables directly. Accounts, snapshots and categories go only through the FastAPI client with a Bearer token; money stays a decimal string end to end | `frontend/src/lib/apiClient.ts` | `resourcesApi.test.ts`, panel tests |
+| **M4:** `fde_integrity_validator` is provisioned per v1.3.1 Section 1.2. `fde_migrator` gets a membership `WITH ADMIN FALSE, INHERIT FALSE, SET TRUE` only while `infra/postgres/run-migrations.sh` runs, revoked from an `EXIT` trap even on failure. The validator gets `CREATE` on `app` only inside revision `0004`'s transaction. The script then fails closed unless zero memberships remain and the validator has no `CREATE` | `infra/postgres/run-migrations.sh`, `0004` | `test_m4_schema_rls.py::test_migrator_keeps_no_validator_membership_and_validator_cannot_create`; `test_alembic.py` (in-process upgrade without the wrapper fails with "permission denied to set role" and changes nothing; a failing wrapper run still revokes) |
+| **M4:** `app.trg_verify_transfer_balance()` is owned by the validator, `SECURITY DEFINER`, `SET search_path = ''`, every name schema-qualified. `EXECUTE` is held by its owner only (no `PUBLIC`, migrator or runtime role). Its reads go through RLS (`SELECT` grant plus its own `FOR SELECT` policies on transfers and transactions only), and it fails closed (`FDE02`) without the owner's `app.current_user_id` | `0004` | `test_validator_function_is_owned_hardened_and_not_public`, `test_validator_reads_only_what_it_checks`, `test_validator_fails_closed_without_the_owner_context` |
+| **M4:** DB-enforced transfers ([ADR-0006](decisions/ADR-0006.md)): `DEFERRABLE INITIALLY DEFERRED` constraint triggers re-check every touched transfer at COMMIT. A missing leg, one-sided void, or mismatched amount, date, account or status rolls the whole transaction back. The API maps `FDE02` to `500 TRANSFER_INTEGRITY_VIOLATION` without leaking database text | `0004`, `app/api/deps.py` | `test_m4_schema_rls.py` (12 direct-SQL FDE02 cases at COMMIT); `test_transactions_api.py` (a monkeypatched one-leg transfer and a header-only void both give 500 and leave nothing behind) |
+| **M4:** `app.transfers`, `app.transactions`, `app.snapshot_transaction_decisions`: RLS enabled and forced, fail-closed owner policy, `SELECT, INSERT, UPDATE` for `fde_rls_user`, **no `DELETE` for any role** (voided, never deleted; ADR-0009). Tenant-safe composite FKs to accounts, categories and transfers; account-aware FKs on decisions `(user_id, account_id, snapshot_id\|transaction_id)` | `0004` | `test_rls_user_never_has_delete` (×3), `test_other_roles_have_no_table_privileges` (×7), `test_rls_user_cannot_delete_or_truncate`, `test_decision_requires_snapshot_and_transaction_on_the_same_account`, isolation tests |
+| **M4:** IDOR: unknown, malformed or another user's transaction, transfer, account, category or snapshot ids give **404**. Category and account rows are locked `FOR SHARE` while a transaction or transfer is created (both accounts in a fixed order) | services, `parse_resource_id` | `test_transactions_api.py` (`test_other_users_transactions_are_404`, `test_decisions_reject_other_accounts_and_users`, transfer ownership) |
+| **M4:** Lockout covers all 10 Milestone 4 routes (403 `ACCOUNT_DELETION_IN_PROGRESS`), and nothing is written | `ActiveProfile` | `test_deletion_lockout_blocks_every_m4_route` |
+| **M4:** The browser uses only the FastAPI client for transactions, transfers and decisions; amounts stay decimal strings (no float arithmetic), and response shapes are validated | `frontend/src/lib/apiClient.ts` | `transactionsApi.test.ts`, `TransactionsPanel.test.tsx` |
 
 ## Test-only credential
 
@@ -46,7 +53,9 @@ password, because `pg_authid` is superuser-only. The application never reads it.
 ## Not yet implemented
 
 Data deletion pipeline and the route that sets `deletion_requested_at`
-(Milestone 11; it must also remove accounts, categories and snapshots, which
-no application role can delete today); rate limiting; security headers at the hosting edge (M12).
+(Milestone 11; it must also remove accounts, categories, snapshots,
+transactions, transfers and decisions, which no application role can delete
+today, and must run transfer deletions inside the owner's RLS context because
+the deferred validator fails closed without it); rate limiting; security headers at the hosting edge (M12).
 Browser sign-in against a real Supabase project has not been exercised
 (no project credentials in this environment). *Privacy requirements pending transcription from frozen v1.3.*
