@@ -2,9 +2,9 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Current state (Milestone 6)
+## Current state (Milestone 8)
 
-- Schema `app`, owned by `fde_migrator`, holds fifteen tables, all owned by
+- Schema `app`, owned by `fde_migrator`, holds sixteen tables, all owned by
   `fde_migrator`:
   - `app.alembic_version` (Alembic);
   - `app.user_profiles` (revision `0002_user_profiles_and_rls`);
@@ -17,12 +17,15 @@
   - `app.savings_goals`, `app.planned_savings_allocations`,
     `app.csv_import_batches` and `app.csv_import_rows` (revision
     `0006_savings_goals_and_csv_import`), which also adds
-    `app.transactions.import_batch_id`.
+    `app.transactions.import_batch_id`;
+  - `app.purchase_scenarios` (revision `0007_purchase_scenarios`, Milestone 8;
+    Milestone 7 added no table).
 - Two functions: `app.trg_reject_future_snapshot_boundary()` (owned by
   `fde_migrator`, M3) and `app.trg_verify_transfer_balance()` (owned by
-  **`fde_integrity_validator`**, M4). Milestones 5 and 6 add none.
+  **`fde_integrity_validator`**, M4). Milestones 5 to 8 add none.
 - Schema `public` holds no relations.
-- No alert, idempotency-key or deletion-queue tables exist yet (Milestone 7+).
+- No alert, idempotency-key, audit-event or deletion-queue tables exist yet
+  (later milestones).
 - Revision `0003` widens `app.alembic_version.version_num` from Alembic's
   default `varchar(32)` to `varchar(64)`, because its id is 34 characters long.
   The widening is conditional (skipped when already wide) and is kept on
@@ -559,7 +562,8 @@ never `DELETE`** ([ADR-0009](decisions/ADR-0009.md)): goals are archived,
 allocations skipped, and import batches and rows are kept as the audit trail
 of what was imported. No other role has any privilege on them. The revision
 creates no function or trigger and needs no role switch, but it runs only
-through `infra/postgres/run-migrations.sh`. Head has 16 RLS policies.
+through `infra/postgres/run-migrations.sh`. Revision 0006 brought the total
+to 16 RLS policies (17 since Milestone 8).
 
 Every nullable composite FK uses the PostgreSQL 15+ column-list action
 `ON DELETE SET NULL (<column>)`, so deleting a parent clears only that column
@@ -699,6 +703,64 @@ floats (`Decimal` only).
   Commit repeats the check under lock, so a second batch previewed before the
   first was committed cannot import the same rows twice. Voiding an imported
   transaction makes its row importable again.
+
+## Milestone 8 table (revision `0007_purchase_scenarios`)
+
+`app.purchase_scenarios` (application table 15 of 18) follows the
+Milestone 3-6 pattern: owned by `fde_migrator`, `REVOKE ALL` from
+`PUBLIC`/`anon`/`authenticated`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, one
+`purchase_scenarios_owner_isolation` policy (`AS PERMISSIVE FOR ALL TO
+fde_rls_user`, `USING` and `WITH CHECK` both the fail-closed
+`app.current_user_id` predicate) and `UNIQUE (user_id, id)`. `fde_rls_user`
+gets **`SELECT, INSERT, UPDATE` and never `DELETE`**
+([ADR-0009](decisions/ADR-0009.md)): a scenario is archived, never deleted.
+No other role has any privilege on it. The revision creates no function or
+trigger and needs no role switch, but runs only through
+`infra/postgres/run-migrations.sh`. Head has **17 RLS policies**.
+
+A scenario stores **only the inputs** of a simulation; results are
+recomputed on every evaluation and never stored
+([ADR-0010](decisions/ADR-0010.md)).
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | PK (`gen_random_uuid()`); FK `user_id → user_profiles (user_id)` |
+| `title` | `varchar(160)` | `CHECK (btrim(title) <> '')` |
+| `purchase_amount_inr` | `numeric(14,2)` | `> 0` |
+| `target_date` | `date` | |
+| `horizon_days` | `integer` | default 30; `BETWEEN 1 AND 365` |
+| `income_certainty` | `varchar(24)` | `CONFIRMED_ONLY` (default) or `INCLUDE_ESTIMATED` |
+| `emi_mode` | `varchar(24)` | nullable; `REDUCING_BALANCE`, `FLAT_RATE` or `NO_COST_EMI` |
+| `down_payment_inr` | `numeric(14,2)` | default `0.00`; `>= 0 AND < purchase_amount_inr` |
+| `tenure_months` | `integer` | nullable; `BETWEEN 1 AND 120` |
+| `annual_interest_rate_pct` | `numeric(6,3)` | nullable; `BETWEEN 0 AND 100` |
+| `processing_fee_inr` | `numeric(14,2)` | default `0.00`; `>= 0` |
+| `apply_gst_on_interest` | `boolean` | default `false` |
+| `notes` | `text` | nullable (the API caps it at 2,000 characters) |
+| `is_archived` | `boolean` | default `false` |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+- `ck_purchase_scenarios_emi_terms`: `emi_mode`, `tenure_months` and
+  `annual_interest_rate_pct` are all NULL (a cash purchase) or all set.
+- Index `ix_purchase_scenarios_user_id_created_at (user_id, created_at DESC,
+  id DESC)` serves the newest-first list.
+- Every constraint and index name is at most 63 bytes (asserted by
+  `test_m8_schema_rls.py`).
+
+### Deviations from the brief's literal DDL (Milestone 8)
+
+1. **FK column.** The brief's DDL says `REFERENCES app.user_profiles(id)`;
+   the profile key is `user_id` (revision 0002), so the FK is
+   `fk_purchase_scenarios_user_id_user_profiles FOREIGN KEY (user_id)
+   REFERENCES app.user_profiles (user_id)`, like every earlier table.
+2. **`ck_purchase_scenarios_cash_only_defaults`** (hardening): `emi_mode IS
+   NOT NULL OR (down_payment_inr = 0 AND processing_fee_inr = 0 AND NOT
+   apply_gst_on_interest)`, so a cash-only scenario cannot carry stray EMI
+   values. Because PostgreSQL reports the first failing CHECK in name order,
+   a non-positive `purchase_amount_inr` is reported as
+   `ck_purchase_scenarios_down_payment_inr_range` (`down_payment_inr <
+   purchase_amount_inr` fails too); a test pins every CHECK definition from
+   the catalog.
 
 ## Planned entities (later milestones)
 

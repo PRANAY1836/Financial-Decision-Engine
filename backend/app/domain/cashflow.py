@@ -530,6 +530,36 @@ def _project_earmarks(ledger: _Ledger, earmarks: Iterable[EarmarkInput]) -> None
         )
 
 
+def curve_point(
+    day: date,
+    opening: Decimal,
+    flows: tuple[Decimal, Decimal],
+    earmarked: Decimal,
+    buffer: Decimal,
+) -> CurvePoint:
+    """One day of the dual curves; ``flows`` is ``(outflows, inflows)``, outflows first.
+
+    Shared with the Purchase Impact Simulator (Milestone 8), which replays the
+    same recurrence with its extra outflows.
+    """
+    outflows, inflows = flows
+    trough = opening - outflows
+    closing = trough + inflows
+    trough_u, closing_u = trough - earmarked, closing - earmarked
+    return CurvePoint(
+        date=day,
+        opening_liquid_inr=opening,
+        outflows_inr=outflows,
+        inflows_inr=inflows,
+        trough_liquid_inr=trough,
+        closing_liquid_inr=closing,
+        earmarked_cumulative_inr=earmarked,
+        trough_unencumbered_inr=trough_u,
+        closing_unencumbered_inr=closing_u,
+        same_day_collision=outflows > 0 and inflows > 0 and trough_u < buffer <= closing_u,
+    )
+
+
 def _curve(ledger: _Ledger) -> tuple[CurvePoint, ...]:
     buffer = ledger.params.safety_buffer_inr
     opening = _total(ledger.balance.values())
@@ -537,27 +567,10 @@ def _curve(ledger: _Ledger) -> tuple[CurvePoint, ...]:
     points: list[CurvePoint] = []
     for offset in range(lookahead_end_day(ledger.params.horizon_days) + 1):
         day = ledger.d0 + timedelta(days=offset)
-        outflows, inflows = ledger.aggregate_flows(day)
         earmarked += ledger.earmarks_on.get(day, ZERO)
-        trough = opening - outflows
-        closing = trough + inflows
-        trough_u, closing_u = trough - earmarked, closing - earmarked
-        collision = outflows > 0 and inflows > 0 and trough_u < buffer <= closing_u
-        points.append(
-            CurvePoint(
-                date=day,
-                opening_liquid_inr=opening,
-                outflows_inr=outflows,
-                inflows_inr=inflows,
-                trough_liquid_inr=trough,
-                closing_liquid_inr=closing,
-                earmarked_cumulative_inr=earmarked,
-                trough_unencumbered_inr=trough_u,
-                closing_unencumbered_inr=closing_u,
-                same_day_collision=collision,
-            )
-        )
-        opening = closing
+        point = curve_point(day, opening, ledger.aggregate_flows(day), earmarked, buffer)
+        points.append(point)
+        opening = point.closing_liquid_inr
     return tuple(points)
 
 

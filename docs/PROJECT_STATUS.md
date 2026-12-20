@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-20 (Milestone 7 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-20 (Milestone 8 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -11,8 +11,9 @@ _Last updated: 2026-12-20 (Milestone 7 implemented and verified against PostgreS
 | M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `7c9d20a`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `700a1bd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `03fdf19`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M8–M12 | Not started |
+| M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration); committed as `e3cd283`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M9–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -130,6 +131,152 @@ _Last updated: 2026-12-20 (Milestone 7 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 8: what exists
+
+- **Migration `0007_purchase_scenarios`** (through `run-migrations.sh`, like
+  every revision): `app.purchase_scenarios` (application table 15 of 18)
+  stores the inputs of a saved simulation (title, price, target date,
+  horizon, income certainty, optional EMI terms, notes, archive flag), never
+  its results. Owner `fde_migrator`, `ENABLE` + `FORCE ROW LEVEL SECURITY`,
+  one fail-closed owner policy, `SELECT, INSERT, UPDATE` for `fde_rls_user`
+  and never `DELETE`; 11 CHECKs and a newest-first index. Head has 17 RLS
+  policies. See
+  [DATA_MODEL.md](DATA_MODEL.md#milestone-8-table-revision-0007_purchase_scenarios).
+- **Pure engine** (no I/O, no clock, no AI, `Decimal` only; rules in
+  [FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-8-purchase-impact-simulator-cash-now-delayed-purchase-hypothetical-emi)):
+  - `backend/app/domain/emi.py`: `REDUCING_BALANCE`, `FLAT_RATE` and
+    `NO_COST_EMI` (subvention) schedules in whole paise, `ROUND_HALF_UP`,
+    `(1 + r)^n` as an exact ratio, final-instalment reconciliation, 18% GST
+    per instalment on interest only, month-end-clamped due dates and the loan
+    totals. The four frozen reference vectors reproduce exactly.
+  - `backend/app/domain/simulator.py`: Cash Now, Delayed Purchase and
+    Hypothetical EMI overlaid on a copy of the Milestone 7 daily curve, the
+    status precedence, and the EMI horizon separation (each instalment
+    `HORIZON`, `LOOKAHEAD` or `BEYOND`; only the first two are overlaid).
+  - `backend/app/domain/cashflow.py` (a Milestone 7 file): the daily
+    recurrence step is now the public `curve_point`, used by `_curve` and by
+    the simulator; the projection itself is unchanged (the 50 Milestone 7
+    unit tests and 20 API tests pass in the full run).
+- **Backend:** `models/purchase_scenario.py`,
+  `repositories/purchase_scenarios.py` (also filtered on `user_id`),
+  `services/simulator.py` (baseline loaded exactly as for `GET /sts`, profile
+  defaults, service clock, the target-date window), `schemas/simulator.py`
+  and six routes under **`/api/v1/simulator`** (included in `router.py`)
+  with `CurrentUser` + `RlsSession` + `ActiveProfile`. See
+  [API_CONTRACTS.md](API_CONTRACTS.md#purchase-impact-simulator-milestone-8).
+- **Frontend:**
+  - Typed client functions with shape guards for every field:
+    `evaluatePurchase`, `listScenarios`, `createScenario`,
+    `evaluateScenario`, `archiveScenario`. No new npm package.
+  - **Simulator** tab, second after Overview (which stays first and the
+    default): the purchase form (price, date, horizon with blank meaning the
+    profile default, income certainty with the estimated-income caution,
+    optional EMI terms); the Cash now, Delayed purchase and EMI cards side by
+    side with status badges; the comparison chart (baseline U and the chosen
+    plan's U as step lines, the dashed buffer line, the shaded 7-day
+    lookahead, an exact-INR tooltip, a table view of every point); the EMI
+    loan cost and amortisation table over the full tenure, apart from the
+    EMI's bounded liquidity impact, with a "Beyond horizon" badge on
+    instalments outside the window; and Saved scenarios (save, re-evaluate,
+    load into the form, archive, show archived).
+  - The Simulator was also rendered in a real browser (Vite dev server,
+    fixture data, a temporary preview page since deleted) at desktop and
+    phone widths and checked by eye.
+
+### Deviations and decisions (Milestone 8)
+
+1. **FK column:** the brief's DDL says `REFERENCES app.user_profiles(id)`;
+   the profile key is `user_id` (revision 0002), so the FK references
+   `app.user_profiles (user_id)` like every earlier table.
+2. **Extra CHECK `ck_purchase_scenarios_cash_only_defaults`** (hardening): a
+   scenario without EMI terms keeps the down payment, processing fee and GST
+   flag at their defaults.
+3. **`notes` is capped at 2,000 characters by the API** (the column is
+   `text`); blank notes are stored as NULL and titles are trimmed.
+4. **The target date is checked when a scenario is saved** as well as when
+   one is evaluated (422 `TARGET_DATE_OUT_OF_RANGE`); a saved scenario whose
+   date has passed can be read and archived but not evaluated.
+5. **Omitted horizon and certainty are resolved from the profile when a
+   scenario is saved** and stored with it, so it keeps evaluating the same
+   way after the profile changes; the column defaults are never relied on.
+6. **Archiving is idempotent**, and **archived scenarios can still be read
+   and evaluated**. There is no edit or delete route.
+7. **The safety buffer always comes from the profile** (no request override),
+   as in `GET /sts`.
+8. **Delayed Purchase is judged on the horizon only:** the earliest day that
+   keeps every horizon trough at or above the buffer; any baseline breach
+   within the horizon means no safe day. The lookahead shows up through each
+   plan's cliff and `CLIFF_WARNING`; it is not used to pick the date.
+9. **EMI overlay window:** the upfront amount (down payment + processing
+   fee) on the target date, and the instalments due up to the end of the
+   7-day lookahead (`d0 + min(h + 7, 372)`); later instalments appear only in
+   the loan schedule and totals.
+10. **Status precedence** `SHORTFALL` > `BREACHES_BUFFER` > `CLIFF_WARNING` >
+    `SAFE`; the baseline's own outcome is reported beside every plan.
+11. **Rates are decimal strings** (`"15.5"`, at most 3 places; JSON floats
+    refused) and are returned with exactly 3 places (`"15.000"`).
+12. **`cashflow.curve_point`:** the Milestone 7 recurrence step was made
+    public so the simulator replays exactly the same day logic; behaviour is
+    unchanged.
+13. **UI:** a blank horizon means the profile default (the request then
+    omits `horizon_days`); the chart converts amounts with `Number()` only to
+    place points and every label shows the exact decimal string; the only
+    money comparison in the browser (down payment below the price) is done
+    on whole paise with `BigInt`.
+
+### Milestone 8 verification (2026-12-20, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256` on every `pg_hba.conf` line) and newly generated passwords,
+using the PostgreSQL 16.16 binaries kept from Milestone 4 (no new download).
+`init-roles.sh` (unchanged) completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| Server version (startup log) | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004 → 0005 → 0006 → 0007_purchase_scenarios`; post-migration "verified (no lingering membership, no CREATE on app)". Catalog: version `0007_purchase_scenarios`, `app.purchase_scenarios` present, 17 policies, 16 tables in `app`, 0 lingering memberships |
+| `run-migrations.sh downgrade 0006_savings_goals_and_csv_import` | **PASS** (exit 0): version `0006_savings_goals_and_csv_import`, table gone, 16 policies, 15 tables, 0 lingering memberships |
+| `run-migrations.sh upgrade head` again | **PASS** (exit 0): version `0007_purchase_scenarios`, table present, 17 policies, 16 tables, 0 lingering memberships |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 157 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 157 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16, nothing else running) | **PASS**: **1154 passed** in 1064.86 s (1023 before Milestone 8; 131 new: `test_emi_simulator` 41, `test_m8_schema_rls` 41, `test_m8_simulator_api` 49; `test_alembic` is still 3 tests, now covering 0007 → 0006 → head) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` (nothing else running) | **PASS**: 268 tests in 29 files (201 in 25 before Milestone 8; 67 new: `simulatorApi` 23, `simulatorForm` 28, `simulatorView` 5, `SimulatorPanel` 10, `App` 1) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 1,030.52 kB, gzip 286.63 kB, over its 500 kB advisory limit; it was 999.11 kB at Milestone 7; not an error) |
+| Simulator in a real browser | Checked by eye on the Vite dev server with fixture data (a breaching Cash Now, a 12-day delay, a 12-month EMI with GST, two saved scenarios) at desktop and phone widths; six display fixes followed (below); the temporary preview page was deleted afterwards |
+| Live API smoke over HTTP | **NOT RUN** for M8 (the 49 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff and the kept logs |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`: "server stopped"); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Runs stopped or failed during verification (the table above records the
+clean runs):
+
+- The first full backend run was started as `uv run pytest -v -p
+  no:cacheprovider` while its log header said `uv run pytest -v`. It was
+  stopped before it finished and no result was taken from it (0 pytest
+  processes and 0 other database sessions were left); the gate was rerun
+  with the exact command.
+- A targeted run of the new schema tests first failed at collection
+  ("function uses no argument 'overrides'"): a `parametrize` decorator had
+  landed on the wrong test. It now decorates the cash-only-defaults test.
+
+Fixes made during implementation and verification:
+
+- A Recharts tooltip component created during render failed the
+  react-hooks lint; the tooltip is now a render prop.
+- From the browser check: the "Lookahead" label sat inside the top of the
+  plot, where a line near the top of the range ran through it (it now sits
+  above the plot); the legend listed the plan before the baseline (Recharts
+  sorts items by name by default; they are now sorted by data key); the
+  two-line "beyond horizon" note was squeezed into a pill (now a block
+  note); explanations such as "Down payment and processing fee" squeezed
+  their labels (now shown under the label); saved scenarios with long
+  summaries put their buttons on a new line while short ones did not (now
+  consistent); and the chart caption read "the emi plan" (each plan now has
+  its own phrase, pinned in two tests).
 
 ## Milestone 7: what exists
 
@@ -874,16 +1021,16 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M6 `0005` round trip and the M7 tests) | NOT RUN (M4–M6 are committed but no run is recorded; the M7 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M8 `0006` round trip and the M7–M8 tests) | NOT RUN (no run is recorded here; M4–M7 are committed, M7 as `e3cd283`; the M8 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–7 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–8 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
-budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import and
-Safe-to-Spend checks listed above; those are not substitutes for the frozen
-`AT-*` definitions.
+budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import,
+Safe-to-Spend and purchase-simulator checks listed above; those are not
+substitutes for the frozen `AT-*` definitions.
 
 ## Open items
 
@@ -931,7 +1078,20 @@ Safe-to-Spend checks listed above; those are not substitutes for the frozen
 17. `GET /sts` reads every non-voided transaction since each account's
     anchor (all of them for an account without a snapshot); add paging or a
     stored running balance if that grows large.
-18. The frontend main chunk is 999.11 kB after adding Recharts; consider
-    code-splitting (for example lazy-loading the chart) before release.
+18. The frontend main chunk is 1,030.52 kB after Milestone 8 (999.11 kB
+    after adding Recharts in Milestone 7); consider code-splitting (for
+    example lazy-loading the charts) before release.
 19. Find out why the backend suite took about 1,850 s in Milestone 7 against
-    407 s in Milestone 6; the new tests account for under 100 s of it.
+    407 s in Milestone 6; the new tests account for under 100 s of it. The
+    Milestone 8 run took 1,064.86 s for 1,154 tests, also with nothing else
+    running.
+20. Confirm the Milestone 8 rules in FINANCIAL_RULES.md and the choices
+    under "Deviations and decisions (Milestone 8)" against frozen v1.3 and
+    ADR-0010, especially the delayed-purchase rule (8), the EMI overlay
+    window (9) and the two schema deviations (1, 2).
+21. Milestone 11: the deletion pipeline must also remove purchase scenarios
+    (no application role has `DELETE` on `app.purchase_scenarios`).
+22. The Overview chart (Milestone 7) still draws its "Lookahead" label inside
+    the top of the plot, where a line near the top of the range can run
+    through it; the Simulator chart now draws it above the plot. Make the
+    same change to the Overview chart.

@@ -3,15 +3,23 @@ import type {
   BalanceSnapshot,
   Budget,
   Category,
+  EmiEvaluation,
+  EmiInstallment,
+  EmiTerms,
   ImportBatch,
   ImportBatchDetail,
   ImportRow,
   MatchCandidate,
   Occurrence,
+  PurchaseScenario,
   RecurringRule,
   RecurringRuleWriteResult,
   SavingsAllocation,
   SavingsGoal,
+  SimulatedPoint,
+  SimulationOutcome,
+  SimulationResponse,
+  SimulationStatus,
   SnapshotTransactionDecision,
   StsCurvePoint,
   StsResponse,
@@ -474,6 +482,216 @@ export function stsResponse(overrides: Partial<StsResponse> = {}): StsResponse {
     },
     daily_curve: daily,
     lookahead_curve: lookahead,
+    ...overrides,
+  };
+}
+
+// --- Milestone 8: Purchase Impact Simulator ------------------------------------------------
+
+export function simPoint(date: string, liquid: string, unencumbered: string): SimulatedPoint {
+  return {
+    date,
+    trough_liquid_inr: liquid,
+    trough_unencumbered_inr: unencumbered,
+    same_day_collision: false,
+  };
+}
+
+/** [first day offset, L, U] steps, held until the next step: 8 horizon days + 7 lookahead days. */
+type Step = readonly [number, string, string];
+
+function stepCurves(steps: readonly Step[]) {
+  const at = (offset: number) => {
+    let current: Step = steps[0] ?? [0, '0.00', '0.00'];
+    for (const step of steps) {
+      if (step[0] <= offset) {
+        current = step;
+      }
+    }
+    return simPoint(isoDay(offset), current[1], current[2]);
+  };
+  return {
+    daily_curve: Array.from({ length: 8 }, (_, offset) => at(offset)),
+    lookahead_curve: Array.from({ length: 7 }, (_, index) => at(8 + index)),
+  };
+}
+
+/** Every plan in these fixtures bottoms out on 20 Mar (rent) and keeps exactly the buffer. */
+function simOutcome(
+  steps: readonly Step[],
+  minLiquid: string,
+  minUnencumbered: string,
+  stsAfter: string,
+  status: SimulationStatus = 'SAFE',
+): SimulationOutcome {
+  return {
+    min_liquid_balance_inr: minLiquid,
+    min_liquid_balance_date: '2026-03-20',
+    min_unencumbered_balance_inr: minUnencumbered,
+    binding_trough_date: '2026-03-20',
+    breaches_buffer: false,
+    horizon_cliff: {
+      triggered: false,
+      lookahead_days: 7,
+      lookahead_start_date: '2026-03-23',
+      lookahead_end_date: '2026-03-29',
+      lookahead_min_unencumbered_inr: minUnencumbered,
+      cliff_date: null,
+      projected_unencumbered_after_sts_inr: '10000.00',
+      cliff_safe_sts_inr: stsAfter,
+    },
+    status,
+    ...stepCurves(steps),
+  };
+}
+
+export const EMI_TERMS: EmiTerms = {
+  mode: 'REDUCING_BALANCE',
+  tenure_months: 6,
+  annual_interest_rate_pct: '15.000',
+  down_payment_inr: '0.00',
+  processing_fee_inr: '500.00',
+  apply_gst_on_interest: false,
+};
+
+export function purchaseScenario(overrides: Partial<PurchaseScenario> = {}): PurchaseScenario {
+  return {
+    id: 'scn-1',
+    title: 'Laptop',
+    purchase_amount_inr: '60000.00',
+    target_date: '2026-03-17',
+    horizon_days: 7,
+    income_certainty: 'CONFIRMED_ONLY',
+    emi: null,
+    notes: null,
+    is_archived: false,
+    created_at: '2026-03-15T06:00:00Z',
+    updated_at: '2026-03-15T06:00:00Z',
+    ...overrides,
+  };
+}
+
+/** The frozen ADR-0010 vector: Rs 60,000 at 15% over 6 months, Rs 500 fee, bought 17 Mar. */
+const REDUCING_SCHEDULE: readonly (readonly [string, string, string, string, string, string])[] = [
+  ['2026-04-17', '60000.00', '9692.03', '750.00', '10442.03', '50307.97'],
+  ['2026-05-17', '50307.97', '9813.18', '628.85', '10442.03', '40494.79'],
+  ['2026-06-17', '40494.79', '9935.85', '506.18', '10442.03', '30558.94'],
+  ['2026-07-17', '30558.94', '10060.04', '381.99', '10442.03', '20498.90'],
+  ['2026-08-17', '20498.90', '10185.79', '256.24', '10442.03', '10313.11'],
+  ['2026-09-17', '10313.11', '10313.11', '128.91', '10442.02', '0.00'],
+];
+
+/** All six instalments fall after the 7-day lookahead (29 Mar): only the fee is overlaid. */
+export function emiEvaluation(overrides: Partial<EmiEvaluation> = {}): EmiEvaluation {
+  const schedule = REDUCING_SCHEDULE.map(
+    ([due, opening, principal, interest, installment, closing], index): EmiInstallment => ({
+      number: index + 1,
+      due_date: due,
+      window: 'BEYOND',
+      opening_principal_inr: opening,
+      principal_inr: principal,
+      interest_inr: interest,
+      installment_inr: installment,
+      gst_inr: '0.00',
+      total_payment_inr: installment,
+      closing_principal_inr: closing,
+    }),
+  );
+  return {
+    terms: EMI_TERMS,
+    loan: {
+      financed_principal_inr: '60000.00',
+      subvention_discount_inr: '0.00',
+      monthly_installment_inr: '10442.03',
+      installment_count: 6,
+      first_due_date: '2026-04-17',
+      last_due_date: '2026-09-17',
+      total_installments_inr: '62652.17',
+      total_interest_inr: '2652.17',
+      total_gst_inr: '0.00',
+      total_outlay_inr: '63152.17',
+      extra_cost_over_cash_inr: '3152.17',
+      schedule,
+    },
+    liquidity: {
+      ...simOutcome(
+        [
+          [0, '100000.00', '95000.00'],
+          [2, '99500.00', '94500.00'],
+          [5, '79500.00', '74500.00'],
+        ],
+        '79500.00',
+        '74500.00',
+        '64500.00',
+      ),
+      upfront_outflow_inr: '500.00',
+      installments_in_horizon_count: 0,
+      installments_in_lookahead_count: 0,
+      installments_beyond_window_count: 6,
+      post_emi_sts_inr: '64500.00',
+      causes_shortfall: false,
+    },
+    ...overrides,
+  };
+}
+
+/**
+ * d0 = 2026-03-15, horizon 7 days, buffer 10,000: 1,00,000 liquid with a 5,000 earmark and
+ * rent of 20,000 on 20 Mar (baseline STS 65,000). Buying for 60,000 on 17 Mar leaves U at
+ * 15,000 from 20 Mar (STS 5,000): safe, so the delayed plan is the same day.
+ */
+export function simulationResponse(
+  overrides: Partial<SimulationResponse> = {},
+): SimulationResponse {
+  const cashNow = {
+    ...simOutcome(
+      [
+        [0, '100000.00', '95000.00'],
+        [2, '40000.00', '35000.00'],
+        [5, '20000.00', '15000.00'],
+      ],
+      '20000.00',
+      '15000.00',
+      '5000.00',
+    ),
+    purchase_date: '2026-03-17',
+    post_purchase_sts_inr: '5000.00',
+    causes_shortfall: false,
+  };
+  return {
+    scenario_id: null,
+    as_of: '2026-03-15T06:00:00Z',
+    d0: '2026-03-15',
+    timezone: 'Asia/Kolkata',
+    horizon_days: 7,
+    horizon_end_date: '2026-03-22',
+    lookahead_end_date: '2026-03-29',
+    income_certainty: 'CONFIRMED_ONLY',
+    includes_estimated_income: false,
+    safety_buffer_inr: '10000.00',
+    purchase_amount_inr: '60000.00',
+    target_date: '2026-03-17',
+    baseline: {
+      ...simOutcome(
+        [
+          [0, '100000.00', '95000.00'],
+          [5, '80000.00', '75000.00'],
+        ],
+        '80000.00',
+        '75000.00',
+        '65000.00',
+      ),
+      safe_to_spend_inr: '65000.00',
+      has_shortfall: false,
+    },
+    cash_now: cashNow,
+    delayed_purchase: {
+      requested_date: '2026-03-17',
+      earliest_safe_date: '2026-03-17',
+      delay_days: 0,
+      impact: cashNow,
+    },
+    emi: null,
     ...overrides,
   };
 }

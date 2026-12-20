@@ -115,7 +115,8 @@ describe('App authentication shell', () => {
               url.includes('/recurring-rules') ||
               url.includes('/occurrences') ||
               url.includes('/savings-goals') ||
-              url.includes('/imports/csv')
+              url.includes('/imports/csv') ||
+              url.includes('/simulator/scenarios')
             ? jsonResponse(200, [])
             : jsonResponse(200, {
               user_id: TEST_SESSION.userId,
@@ -169,6 +170,29 @@ describe('App authentication shell', () => {
     expect(await screen.findByRole('heading', { name: 'Categories' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/categories?include_archived=true',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('keeps Overview first and opens the Simulator second', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.slice(0, 2).map((tab) => tab.textContent)).toEqual(['Overview', 'Simulator']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Simulator' }));
+    expect(screen.getByRole('tab', { name: 'Simulator' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Purchase Impact Simulator' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('No saved scenarios yet.')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/simulator/scenarios',
       expect.objectContaining({ method: 'GET' }),
     );
   });

@@ -12,6 +12,7 @@ from app.api.v1.endpoints import (
     occurrences,
     recurring_rules,
     savings,
+    simulator,
     snapshot_decisions,
     sts,
     transactions,
@@ -35,3 +36,4 @@ api_router.include_router(savings.router)
 api_router.include_router(savings.allocations_router)
 api_router.include_router(imports.router)
 api_router.include_router(sts.router)
+api_router.include_router(simulator.router)

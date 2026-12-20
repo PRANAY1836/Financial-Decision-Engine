@@ -1826,3 +1826,441 @@ export async function fetchSts(
   const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
   return requireShape(body, isStsResponse, 'Safe-to-Spend');
 }
+
+// --- /api/v1/simulator (Milestone 8: Purchase Impact Simulator) -------------------------
+
+export const EMI_MODES = ['REDUCING_BALANCE', 'FLAT_RATE', 'NO_COST_EMI'] as const;
+export type EmiMode = (typeof EMI_MODES)[number];
+export const SIMULATION_STATUSES = [
+  'SAFE',
+  'CLIFF_WARNING',
+  'BREACHES_BUFFER',
+  'SHORTFALL',
+] as const;
+export type SimulationStatus = (typeof SIMULATION_STATUSES)[number];
+export const INSTALLMENT_WINDOWS = ['HORIZON', 'LOOKAHEAD', 'BEYOND'] as const;
+export type InstallmentWindow = (typeof INSTALLMENT_WINDOWS)[number];
+
+export const TARGET_DATE_OUT_OF_RANGE = 'TARGET_DATE_OUT_OF_RANGE';
+
+/** Annual rate as the API sends it: 0.000 .. 100.000, always three decimals. */
+const RATE_STRING = /^\d{1,3}\.\d{3}$/;
+const MAX_TENURE_MONTHS = 120;
+
+/** EMI terms as stored and echoed by the API (every field present). */
+export interface EmiTerms {
+  mode: EmiMode;
+  tenure_months: number;
+  annual_interest_rate_pct: string;
+  down_payment_inr: string;
+  processing_fee_inr: string;
+  apply_gst_on_interest: boolean;
+}
+
+/** EMI terms in a request: down payment, fee and GST default to 0.00 / 0.00 / false. */
+export interface EmiTermsInput {
+  mode: EmiMode;
+  tenure_months: number;
+  /** Plain decimal string, 0..100 with at most 3 decimals, e.g. "15" or "10.5". */
+  annual_interest_rate_pct: string;
+  down_payment_inr?: string;
+  processing_fee_inr?: string;
+  apply_gst_on_interest?: boolean;
+}
+
+/** `POST /simulator/evaluate`: omitted horizon / certainty use the profile defaults. */
+export interface SimulationRequest {
+  purchase_amount_inr: string;
+  target_date: string;
+  horizon_days?: number;
+  income_certainty?: IncomeCertainty;
+  emi?: EmiTermsInput;
+}
+
+export interface ScenarioCreate extends SimulationRequest {
+  title: string;
+  notes?: string;
+}
+
+export interface PurchaseScenario {
+  id: string;
+  title: string;
+  purchase_amount_inr: string;
+  target_date: string;
+  horizon_days: number;
+  income_certainty: IncomeCertainty;
+  emi: EmiTerms | null;
+  notes: string | null;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One day of a simulated curve: the intraday troughs (outflows before inflows). */
+export interface SimulatedPoint {
+  date: string;
+  trough_liquid_inr: string;
+  trough_unencumbered_inr: string;
+  same_day_collision: boolean;
+}
+
+/** What a plan (or the baseline) does to the bounded window d0 .. d0 + horizon + 7. */
+export interface SimulationOutcome {
+  min_liquid_balance_inr: string;
+  min_liquid_balance_date: string;
+  min_unencumbered_balance_inr: string;
+  binding_trough_date: string;
+  breaches_buffer: boolean;
+  horizon_cliff: StsHorizonCliff;
+  status: SimulationStatus;
+  daily_curve: SimulatedPoint[];
+  lookahead_curve: SimulatedPoint[];
+}
+
+export interface SimulationBaseline extends SimulationOutcome {
+  safe_to_spend_inr: string;
+  has_shortfall: boolean;
+}
+
+export interface PurchaseImpact extends SimulationOutcome {
+  purchase_date: string;
+  post_purchase_sts_inr: string;
+  causes_shortfall: boolean;
+}
+
+export interface DelayedPurchase {
+  requested_date: string;
+  /** null: no day within the horizon keeps the plan safe. */
+  earliest_safe_date: string | null;
+  delay_days: number | null;
+  impact: PurchaseImpact | null;
+}
+
+export interface EmiInstallment {
+  number: number;
+  due_date: string;
+  /** HORIZON / LOOKAHEAD: counted in the liquidity impact; BEYOND: after the window. */
+  window: InstallmentWindow;
+  opening_principal_inr: string;
+  principal_inr: string;
+  interest_inr: string;
+  installment_inr: string;
+  gst_inr: string;
+  total_payment_inr: string;
+  closing_principal_inr: string;
+}
+
+/** The full loan, over its whole tenure (up to 120 months). */
+export interface EmiLoan {
+  financed_principal_inr: string;
+  subvention_discount_inr: string;
+  monthly_installment_inr: string;
+  installment_count: number;
+  first_due_date: string;
+  last_due_date: string;
+  total_installments_inr: string;
+  total_interest_inr: string;
+  total_gst_inr: string;
+  total_outlay_inr: string;
+  extra_cost_over_cash_inr: string;
+  schedule: EmiInstallment[];
+}
+
+/** The bounded liquidity impact: the upfront payment and instalments due in the window. */
+export interface EmiLiquidity extends SimulationOutcome {
+  upfront_outflow_inr: string;
+  installments_in_horizon_count: number;
+  installments_in_lookahead_count: number;
+  installments_beyond_window_count: number;
+  post_emi_sts_inr: string;
+  causes_shortfall: boolean;
+}
+
+export interface EmiEvaluation {
+  terms: EmiTerms;
+  loan: EmiLoan;
+  liquidity: EmiLiquidity;
+}
+
+export interface SimulationResponse {
+  scenario_id: string | null;
+  as_of: string;
+  d0: string;
+  timezone: string;
+  horizon_days: number;
+  horizon_end_date: string;
+  lookahead_end_date: string;
+  income_certainty: IncomeCertainty;
+  includes_estimated_income: boolean;
+  safety_buffer_inr: string;
+  purchase_amount_inr: string;
+  target_date: string;
+  baseline: SimulationBaseline;
+  cash_now: PurchaseImpact;
+  delayed_purchase: DelayedPurchase;
+  emi: EmiEvaluation | null;
+}
+
+const isIncomeCertainty = (value: unknown): value is IncomeCertainty =>
+  value === 'CONFIRMED_ONLY' || value === 'INCLUDE_ESTIMATED';
+
+const isUtcTimestamp = (value: unknown): value is string =>
+  typeof value === 'string' && value.endsWith('Z');
+
+function isEmiTerms(value: unknown): value is EmiTerms {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    (EMI_MODES as readonly unknown[]).includes(value.mode) &&
+    isCount(value.tenure_months) &&
+    value.tenure_months >= 1 &&
+    value.tenure_months <= MAX_TENURE_MONTHS &&
+    typeof value.annual_interest_rate_pct === 'string' &&
+    RATE_STRING.test(value.annual_interest_rate_pct) &&
+    isNonNegativeInr(value.down_payment_inr) &&
+    isNonNegativeInr(value.processing_fee_inr) &&
+    typeof value.apply_gst_on_interest === 'boolean'
+  );
+}
+
+function isPurchaseScenario(value: unknown): value is PurchaseScenario {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.title === 'string' &&
+    isPositiveInr(value.purchase_amount_inr) &&
+    isIsoDate(value.target_date) &&
+    isCount(value.horizon_days) &&
+    isIncomeCertainty(value.income_certainty) &&
+    (value.emi === null || isEmiTerms(value.emi)) &&
+    isNullableString(value.notes) &&
+    typeof value.is_archived === 'boolean' &&
+    isUtcTimestamp(value.created_at) &&
+    isUtcTimestamp(value.updated_at)
+  );
+}
+
+function isSimulatedPoint(value: unknown): value is SimulatedPoint {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isIsoDate(value.date) &&
+    isProjectedInr(value.trough_liquid_inr) &&
+    isProjectedInr(value.trough_unencumbered_inr) &&
+    typeof value.same_day_collision === 'boolean'
+  );
+}
+
+function isSimulationOutcome(value: unknown): value is SimulationOutcome {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isProjectedInr(value.min_liquid_balance_inr) &&
+    isIsoDate(value.min_liquid_balance_date) &&
+    isProjectedInr(value.min_unencumbered_balance_inr) &&
+    isIsoDate(value.binding_trough_date) &&
+    typeof value.breaches_buffer === 'boolean' &&
+    isStsHorizonCliff(value.horizon_cliff) &&
+    (SIMULATION_STATUSES as readonly unknown[]).includes(value.status) &&
+    Array.isArray(value.daily_curve) &&
+    value.daily_curve.length > 0 &&
+    value.daily_curve.every(isSimulatedPoint) &&
+    Array.isArray(value.lookahead_curve) &&
+    value.lookahead_curve.every(isSimulatedPoint)
+  );
+}
+
+function isSimulationBaseline(value: unknown): value is SimulationBaseline {
+  return (
+    isSimulationOutcome(value) &&
+    isRecord(value) &&
+    isProjectedInr(value.safe_to_spend_inr) &&
+    typeof value.has_shortfall === 'boolean'
+  );
+}
+
+function isPurchaseImpact(value: unknown): value is PurchaseImpact {
+  return (
+    isSimulationOutcome(value) &&
+    isRecord(value) &&
+    isIsoDate(value.purchase_date) &&
+    isProjectedInr(value.post_purchase_sts_inr) &&
+    typeof value.causes_shortfall === 'boolean'
+  );
+}
+
+function isDelayedPurchase(value: unknown): value is DelayedPurchase {
+  if (!isRecord(value) || !isIsoDate(value.requested_date)) {
+    return false;
+  }
+  if (value.earliest_safe_date === null) {
+    return value.delay_days === null && value.impact === null;
+  }
+  return (
+    isIsoDate(value.earliest_safe_date) &&
+    isCount(value.delay_days) &&
+    isPurchaseImpact(value.impact)
+  );
+}
+
+function isEmiInstallment(value: unknown): value is EmiInstallment {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isCount(value.number) &&
+    value.number >= 1 &&
+    isIsoDate(value.due_date) &&
+    (INSTALLMENT_WINDOWS as readonly unknown[]).includes(value.window) &&
+    isProjectedInr(value.opening_principal_inr) &&
+    isProjectedInr(value.principal_inr) &&
+    isProjectedInr(value.interest_inr) &&
+    isProjectedInr(value.installment_inr) &&
+    isProjectedInr(value.gst_inr) &&
+    isProjectedInr(value.total_payment_inr) &&
+    isProjectedInr(value.closing_principal_inr)
+  );
+}
+
+function isEmiLoan(value: unknown): value is EmiLoan {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isProjectedInr(value.financed_principal_inr) &&
+    isProjectedInr(value.subvention_discount_inr) &&
+    isProjectedInr(value.monthly_installment_inr) &&
+    isCount(value.installment_count) &&
+    isIsoDate(value.first_due_date) &&
+    isIsoDate(value.last_due_date) &&
+    isProjectedInr(value.total_installments_inr) &&
+    isProjectedInr(value.total_interest_inr) &&
+    isProjectedInr(value.total_gst_inr) &&
+    isProjectedInr(value.total_outlay_inr) &&
+    isProjectedInr(value.extra_cost_over_cash_inr) &&
+    Array.isArray(value.schedule) &&
+    value.schedule.length === value.installment_count &&
+    value.schedule.every(isEmiInstallment)
+  );
+}
+
+function isEmiLiquidity(value: unknown): value is EmiLiquidity {
+  return (
+    isSimulationOutcome(value) &&
+    isRecord(value) &&
+    isProjectedInr(value.upfront_outflow_inr) &&
+    isCount(value.installments_in_horizon_count) &&
+    isCount(value.installments_in_lookahead_count) &&
+    isCount(value.installments_beyond_window_count) &&
+    isProjectedInr(value.post_emi_sts_inr) &&
+    typeof value.causes_shortfall === 'boolean'
+  );
+}
+
+function isEmiEvaluation(value: unknown): value is EmiEvaluation {
+  return (
+    isRecord(value) &&
+    isEmiTerms(value.terms) &&
+    isEmiLoan(value.loan) &&
+    isEmiLiquidity(value.liquidity)
+  );
+}
+
+function isSimulationResponse(value: unknown): value is SimulationResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNullableString(value.scenario_id) &&
+    isUtcTimestamp(value.as_of) &&
+    isIsoDate(value.d0) &&
+    typeof value.timezone === 'string' &&
+    isCount(value.horizon_days) &&
+    isIsoDate(value.horizon_end_date) &&
+    isIsoDate(value.lookahead_end_date) &&
+    isIncomeCertainty(value.income_certainty) &&
+    typeof value.includes_estimated_income === 'boolean' &&
+    isProjectedInr(value.safety_buffer_inr) &&
+    isProjectedInr(value.purchase_amount_inr) &&
+    isIsoDate(value.target_date) &&
+    isSimulationBaseline(value.baseline) &&
+    isPurchaseImpact(value.cash_now) &&
+    isDelayedPurchase(value.delayed_purchase) &&
+    (value.emi === null || isEmiEvaluation(value.emi))
+  );
+}
+
+const scenarioPath = (scenarioId: string) =>
+  `/simulator/scenarios/${encodeURIComponent(scenarioId)}`;
+
+/** Stateless: compares Cash Now, Delayed Purchase and (with terms) an EMI. Writes nothing. */
+export async function evaluatePurchase(
+  accessToken: string,
+  request: SimulationRequest,
+  signal?: AbortSignal,
+): Promise<SimulationResponse> {
+  const body = await apiRequest('/simulator/evaluate', {
+    method: 'POST',
+    accessToken,
+    body: request,
+    ...(signal ? { signal } : {}),
+  });
+  return requireShape(body, isSimulationResponse, 'Simulation');
+}
+
+export async function listScenarios(
+  accessToken: string,
+  options: { includeArchived?: boolean; signal?: AbortSignal } = {},
+): Promise<PurchaseScenario[]> {
+  const path = withQuery('/simulator/scenarios', {
+    include_archived: options.includeArchived ? true : undefined,
+  });
+  const body = await apiRequest(path, {
+    accessToken,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  return requireList(body, isPurchaseScenario, 'Purchase scenarios');
+}
+
+export async function createScenario(
+  accessToken: string,
+  scenario: ScenarioCreate,
+): Promise<PurchaseScenario> {
+  const body = await apiRequest('/simulator/scenarios', {
+    method: 'POST',
+    accessToken,
+    body: scenario,
+  });
+  return requireShape(body, isPurchaseScenario, 'Purchase scenario');
+}
+
+/** Re-evaluates a saved scenario against today's ledger (archived ones too). */
+export async function evaluateScenario(
+  accessToken: string,
+  scenarioId: string,
+  signal?: AbortSignal,
+): Promise<SimulationResponse> {
+  const body = await apiRequest(`${scenarioPath(scenarioId)}/evaluate`, {
+    method: 'POST',
+    accessToken,
+    ...(signal ? { signal } : {}),
+  });
+  return requireShape(body, isSimulationResponse, 'Simulation');
+}
+
+/** Idempotent: archiving an archived scenario returns it unchanged. */
+export async function archiveScenario(
+  accessToken: string,
+  scenarioId: string,
+): Promise<PurchaseScenario> {
+  const body = await apiRequest(`${scenarioPath(scenarioId)}/archive`, {
+    method: 'POST',
+    accessToken,
+  });
+  return requireShape(body, isPurchaseScenario, 'Purchase scenario');
+}

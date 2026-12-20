@@ -15,9 +15,10 @@ code was display formatting:
 ## Rules
 
 *Pending transcription from frozen v1.3* (calculation, rounding and
-precision rules; AT-xx references). The Milestone 7 section below records the
-rules **as implemented from the Milestone 7 brief**; confirm them against the
-frozen text once it is in `docs/architecture/` (PROJECT_STATUS open item 15).
+precision rules; AT-xx references). The Milestone 7 and Milestone 8 sections
+below record the rules **as implemented from the Milestone 7 and 8 briefs**;
+confirm them against the frozen text once it is in `docs/architecture/`
+(PROJECT_STATUS open items 15 and 20).
 
 ## Milestone 7: cash-flow projection, Safe-to-Spend and the Horizon Cliff
 
@@ -152,3 +153,130 @@ Counts only (an alerts inbox with dismissals is Milestone 8+):
 The Overview chart converts the decimal strings to numbers only to place
 points on screen; every label, tooltip and table cell shows the exact string
 through `formatINR`. The client does no financial arithmetic.
+
+## Milestone 8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI)
+
+Code: `backend/app/domain/emi.py` (EMI schedules) and
+`backend/app/domain/simulator.py` (the three plans), on top of the Milestone 7
+engine. Pure and deterministic: no I/O, no clock, no AI, no floats. A
+simulation is **read-only**: it never writes a transaction, occurrence,
+allocation or any other ledger row (proven by
+`test_m8_simulator_api.py::test_evaluating_writes_nothing`).
+
+### 1. EMI schedules (ADR-0010)
+
+Inputs: `purchase_amount > 0`; `0 <= down_payment < purchase_amount`;
+`processing_fee >= 0` (all whole paise); `tenure_months` `n` in `1..120`;
+`annual_interest_rate_pct` in `0..100` with at most 3 decimals, monthly rate
+`r = pct / 1200`; `apply_gst_on_interest`. The amount to finance is
+`F = purchase_amount - down_payment`. Every amount is rounded `ROUND_HALF_UP`
+to `0.01`, and the last instalment is reconciled so the principal repaid
+equals the financed principal **exactly**.
+
+| Mode | Rule |
+|------|------|
+| `REDUCING_BALANCE` | `EMI = round(F·r·(1+r)^n / ((1+r)^n − 1))` (`round(F/n)` at 0%). Each month `interest = round(balance·r)`, `principal = EMI − interest`; no month pays more than `balance + interest`, and the last month pays exactly `balance + interest` |
+| `FLAT_RATE` | Total interest `I = round(F·r·n)` on the original amount. Each month repays `round(F/n)` of principal and `round(I/n)` of interest, never more than is left; the last month pays what is left of both |
+| `NO_COST_EMI` (subvention) | The customer pays `F/n` a month; the merchant pays the lender's interest as an upfront discount. `P_loan = round((F/n)·(1 − (1+r)^−n)/r)` (`F` at 0%), `subvention_discount = F − P_loan`, then `REDUCING_BALANCE` on `P_loan` |
+
+- **GST:** with `apply_gst_on_interest`, 18% of each instalment's interest,
+  rounded per instalment; never on principal or the processing fee.
+- **Due dates:** instalment `k` is due `k` calendar months after the purchase
+  date, the day clamped to the month's end (`add_months_clamped`: 31 Jan →
+  28 Feb, 31 Mar, 30 Apr …, no drift).
+- **Totals:** `total_outlay = down_payment + Σ instalments + processing_fee +
+  Σ gst`; `extra_cost_over_cash = total_outlay − purchase_amount`;
+  `financed_principal` is the principal the schedule amortises (`P_loan` for
+  `NO_COST_EMI`), so `financed_principal + subvention_discount = F`.
+- **Exactness:** amounts are whole paise and `(1+r)^n` is the exact ratio
+  `Aⁿ/Bⁿ` with `A = 1 200 000 + 1000·pct` and `B = 1 200 000`, inside a
+  `decimal` context that traps every inexact or rounded step; each division
+  rounds half-up from its exact quotient and remainder, so no result depends
+  on a working precision.
+- **Extreme terms:** the half-paisa rounding of the EMI compounds at the
+  monthly rate, so at extreme terms the last instalment can differ noticeably
+  from the EMI (₹500.00 at 100% over 120 months ends with a ₹541.67 balloon)
+  or the loan is repaid early and the remaining instalments are 0.00 (₹1,000.00
+  at 100% over 120 months is repaid in month 118). The principal still
+  reconciles exactly.
+
+Frozen reference vectors (₹60,000.00, ₹0 down, 6 months), reproduced exactly
+by `test_emi_simulator.py` and through the API:
+
+| Vector | Instalments | Interest | GST | Total outlay |
+|--------|-------------|----------|-----|--------------|
+| `REDUCING_BALANCE` 15%, fee ₹500 | 10,442.03 × 5, then 10,442.02 | 2,652.17 | — | 63,152.17 |
+| `FLAT_RATE` 10% | 10,500.00 × 6 | 3,000.00 | — | 63,000.00 |
+| `NO_COST_EMI` 15% (subvention 2,539.90; `P_loan` 57,460.10) | 10,000.00 × 5, then 10,000.01 | 2,539.91 | — | 60,000.01 |
+| `NO_COST_EMI` 15% + GST | 10,000.00 × 5, then 10,000.01 | 2,539.91 | 457.19 | 60,457.20 |
+
+### 2. Window and overlay
+
+- `target_date` must lie in `d0 .. d0 + horizon_days`; otherwise **422
+  `TARGET_DATE_OUT_OF_RANGE`** (checked before any ledger read).
+- The baseline is the Milestone 7 projection with the same parameters (the
+  safety buffer is always the profile's). A plan adds outflows to their days
+  and replays the Milestone 7 daily recurrence (`cashflow.curve_point`:
+  outflows before inflows, `opening(d) = closing(d − 1)`, same-day collisions
+  re-evaluated), so `X` paid on day `d` lowers both L and U by `X` on `d` and
+  every later day. Earmarks, inflows and the buffer are unchanged; the
+  baseline is never modified.
+
+### 3. Outcome and status (per plan, over the horizon)
+
+```
+breaches_buffer  = min(trough_unencumbered) < safety_buffer
+causes_shortfall = min(trough_liquid) < 0.00
+status           = SHORTFALL        if causes_shortfall
+                   BREACHES_BUFFER  else if breaches_buffer
+                   CLIFF_WARNING    else if the Milestone 7 horizon cliff of the simulated curve is triggered
+                   SAFE             otherwise
+post_purchase_sts = Milestone 7 Safe-to-Spend of the simulated curve
+```
+
+The flags describe the plan **with** the purchase; the baseline's own outcome
+and Safe-to-Spend are reported beside it, so a breach that already existed is
+visible as such.
+
+### 4. The three plans
+
+1. **Cash Now:** one outflow of `purchase_amount` on `target_date`.
+2. **Delayed Purchase:** the earliest `d` in `target_date .. d0 +
+   horizon_days` with `min(U(d0 .. d − 1)) >= buffer` and
+   `min(U(d .. d0 + horizon_days)) − purchase_amount >= buffer`, i.e. paying
+   on `d` keeps every horizon trough at or above the buffer (the lookahead is
+   reported through the cliff, not used for the choice). A purchase only
+   lowers the curve, so any baseline breach within the horizon means there is
+   no such day: `earliest_safe_date`, `delay_days` and the impact are `null`
+   ("Not safe within horizon"). `delay_days = d − target_date` (0 when the
+   requested date is already safe).
+3. **Hypothetical EMI (horizon separation):** the full amortisation (up to
+   120 months) is reported **separately** from its bounded liquidity impact.
+   The overlay adds `down_payment + processing_fee` on `target_date` (when
+   above 0) and each instalment plus its GST on its due date when that date
+   is within `d0 .. d0 + min(horizon_days + 7, 372)`. Each instalment is
+   counted as `HORIZON` (due `<= d0 + horizon_days`), `LOOKAHEAD` (due in the
+   7-day lookahead) or `BEYOND` (after the window; not overlaid, but part of
+   the loan cost).
+
+### 5. Saved scenarios
+
+Only the inputs are stored (`app.purchase_scenarios`), never results.
+Omitted horizon and certainty are resolved from the profile **when the
+scenario is saved** and stored with it; re-evaluating uses the stored inputs,
+today's `d0`, the current ledger and the profile's current safety buffer, so
+a saved scenario whose date has passed is refused with 422
+`TARGET_DATE_OUT_OF_RANGE`. It can still be read and archived, or loaded into
+the form and saved again with a new date (scenarios have no edit route).
+Archived scenarios can still be evaluated.
+
+### Display (Milestone 8)
+
+The Simulator tab shows the three plans side by side, the baseline U and the
+chosen plan's U as step lines with the buffer line and the shaded lookahead,
+and the full EMI loan (totals and amortisation table, with a "Beyond horizon"
+badge on instalments outside the window) apart from the EMI's liquidity
+impact. As in Milestone 7, numbers are converted only to place chart points;
+every label shows the exact decimal string, and the client's only money
+comparison (down payment below the price) is done on whole paise with
+`BigInt`.

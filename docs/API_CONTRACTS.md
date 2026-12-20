@@ -717,3 +717,95 @@ trough_unencumbered_inr, closing_unencumbered_inr, same_day_collision}`.
 Another user's data never appears: a user with no accounts gets zero
 balances, empty lists and an all-zero curve.
 
+## Purchase Impact Simulator (Milestone 8)
+
+Six routes under `/api/v1/simulator`, each with `CurrentUser` + `RlsSession` +
+`ActiveProfile`: Bearer token (**401**), the RLS transaction, and **403
+`ACCOUNT_DELETION_IN_PROGRESS`** while deletion is pending. Request bodies
+reject unknown fields (**422**). The rules are in
+[FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-8-purchase-impact-simulator-cash-now-delayed-purchase-hypothetical-emi).
+Evaluating is **read-only**: no route below writes a ledger row; only
+`POST /simulator/scenarios` and `…/archive` write, and only to
+`app.purchase_scenarios`.
+
+### Simulation request
+
+| Field | Values | Default |
+|-------|--------|---------|
+| `purchase_amount_inr` | positive money string, at most 2 places | required |
+| `target_date` | `YYYY-MM-DD` (2000-01-01..2999-12-31) within `d0 .. d0 + horizon_days` | required |
+| `horizon_days` | integer `1..365` (JSON integer only, `"30"` is 422) | profile `default_horizon_days` |
+| `income_certainty` | `CONFIRMED_ONLY` or `INCLUDE_ESTIMATED` | profile `default_income_certainty` |
+| `emi` | EMI terms object, or `null` / omitted for cash only | `null` |
+
+EMI terms: `mode` (`REDUCING_BALANCE`, `FLAT_RATE`, `NO_COST_EMI`),
+`tenure_months` (JSON integer `1..120`), `annual_interest_rate_pct` (`0..100`,
+at most 3 places, a plain decimal string such as `"15.5"` or a JSON integer;
+JSON floats, booleans, exponents and `NaN` are 422), `down_payment_inr`
+(non-negative money, **below** `purchase_amount_inr`, default `"0.00"`),
+`processing_fee_inr` (non-negative money, default `"0.00"`),
+`apply_gst_on_interest` (boolean, default `false`).
+
+The safety buffer is always the profile's (no override).
+
+### `POST /api/v1/simulator/evaluate`
+
+Stateless. **200** with the simulation response below (`scenario_id: null`).
+**422 `VALIDATION_ERROR`** for any invalid field (including a down payment at
+or above the price); **422 `TARGET_DATE_OUT_OF_RANGE`** when `target_date` is
+before `d0` or after `d0 + horizon_days` (the message names both dates).
+
+### Simulation response
+
+Amounts are two-decimal strings; projected amounts may be negative and are
+not bounded by `NUMERIC(14,2)` (`^-?\d+\.\d{2}$`). `as_of` is UTC (`...Z`).
+
+| Field | Meaning |
+|-------|---------|
+| `scenario_id` | The saved scenario evaluated, or `null` |
+| `as_of`, `d0`, `timezone` | Service clock, its local date, the profile timezone |
+| `horizon_days`, `horizon_end_date`, `lookahead_end_date` | The window: `d0 + horizon_days` and `d0 + min(horizon_days + 7, 372)` |
+| `income_certainty`, `includes_estimated_income`, `safety_buffer_inr` | The parameters used |
+| `purchase_amount_inr`, `target_date` | Echo of the purchase |
+| `baseline` | Outcome without the purchase, plus `safe_to_spend_inr` and `has_shortfall` |
+| `cash_now` | Outcome of paying on `target_date`, plus `purchase_date`, `post_purchase_sts_inr`, `causes_shortfall` |
+| `delayed_purchase` | `{requested_date, earliest_safe_date, delay_days, impact}`; the last three are `null` when no day within the horizon is safe; `impact` has the `cash_now` shape |
+| `emi` | `null` without terms; else `{terms, loan, liquidity}` |
+
+Every outcome has `min_liquid_balance_inr`, `min_liquid_balance_date`,
+`min_unencumbered_balance_inr`, `binding_trough_date`, `breaches_buffer`,
+`horizon_cliff` (the Milestone 7 object), `status` (`SAFE`, `CLIFF_WARNING`,
+`BREACHES_BUFFER` or `SHORTFALL`), `daily_curve[]` (`horizon_days + 1`
+points) and `lookahead_curve[]` (7 points); each point is `{date,
+trough_liquid_inr, trough_unencumbered_inr, same_day_collision}`.
+
+- `emi.terms`: the terms used (rate rendered with exactly 3 places, `"15.000"`).
+- `emi.loan` (the **full** loan, over its whole tenure):
+  `financed_principal_inr`, `subvention_discount_inr`,
+  `monthly_installment_inr`, `installment_count`, `first_due_date`,
+  `last_due_date`, `total_installments_inr`, `total_interest_inr`,
+  `total_gst_inr`, `total_outlay_inr`, `extra_cost_over_cash_inr` and
+  `schedule[]` of `{number, due_date, window, opening_principal_inr,
+  principal_inr, interest_inr, installment_inr, gst_inr, total_payment_inr,
+  closing_principal_inr}`; `window` is `HORIZON`, `LOOKAHEAD` or `BEYOND`.
+- `emi.liquidity` (the **bounded** impact): an outcome plus
+  `upfront_outflow_inr` (down payment + fee), `installments_in_horizon_count`,
+  `installments_in_lookahead_count`, `installments_beyond_window_count`,
+  `post_emi_sts_inr` and `causes_shortfall`.
+
+### Saved scenarios
+
+Scenario object: `{id, title, purchase_amount_inr, target_date, horizon_days,
+income_certainty, emi, notes, is_archived, created_at, updated_at}` (`emi` is
+the terms object with every field, or `null`; timestamps UTC `...Z`).
+
+| Route | Behaviour |
+|-------|-----------|
+| `GET /api/v1/simulator/scenarios?include_archived=false` | **200**, the caller's scenarios, newest first (`created_at DESC, id DESC`); archived ones only with `include_archived=true` |
+| `POST /api/v1/simulator/scenarios` | **201** with the scenario. Body: the simulation request plus `title` (trimmed, 1..160) and optional `notes` (trimmed, at most 2,000; blank → `null`). Omitted `horizon_days` / `income_certainty` are resolved from the profile now and stored. **422 `TARGET_DATE_OUT_OF_RANGE`** if the date is outside the window at save time |
+| `GET /api/v1/simulator/scenarios/{id}` | **200** with the scenario; **404 `NOT_FOUND`** for another user's id, an unknown id or a malformed id |
+| `POST /api/v1/simulator/scenarios/{id}/evaluate` | **200** simulation response with `scenario_id` set: the stored inputs against today's `d0`, the current ledger and the profile's current buffer. Archived scenarios can be evaluated. **422 `TARGET_DATE_OUT_OF_RANGE`** once the stored date has left the window; **404** as above |
+| `POST /api/v1/simulator/scenarios/{id}/archive` | **200** with the archived scenario; idempotent (archiving again returns it unchanged); **404** as above |
+
+There is no `DELETE`: the API role has no `DELETE` privilege on
+`app.purchase_scenarios`.

@@ -13,6 +13,7 @@ import { OverviewPanel } from './components/OverviewPanel.tsx';
 import { ProfilePanel } from './components/ProfilePanel.tsx';
 import { RecurringPanel } from './components/RecurringPanel.tsx';
 import { SavingsPanel } from './components/SavingsPanel.tsx';
+import { SimulatorPanel } from './components/SimulatorPanel.tsx';
 import { TransactionsPanel } from './components/TransactionsPanel.tsx';
 
 export const APP_NAME = 'Financial Decision Engine';
@@ -20,6 +21,7 @@ export const APP_TAGLINE = 'Know before you spend';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
+  { id: 'simulator', label: 'Simulator' },
   { id: 'accounts', label: 'Accounts & Balances' },
   { id: 'transactions', label: 'Transactions' },
   { id: 'budgets', label: 'Budgets' },
@@ -59,6 +61,7 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
+        {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
         {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
         {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
