@@ -1,5 +1,16 @@
 /** Human-readable labels for API enums. */
-import type { AccountType, BalanceBasis, BoundaryMode, TxnStatus, TxnType } from './apiClient.ts';
+import type {
+  AccountType,
+  BalanceBasis,
+  BoundaryMode,
+  Cadence,
+  Certainty,
+  MatchBand,
+  OccurrenceStatus,
+  ScheduleType,
+  TxnStatus,
+  TxnType,
+} from './apiClient.ts';
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   BANK_SAVINGS: 'Savings account',
@@ -31,4 +42,35 @@ export const TXN_STATUS_LABELS: Record<TxnStatus, string> = {
   POSTED: 'Posted',
   PENDING: 'Pending',
   VOIDED: 'Voided',
+};
+
+export const CADENCE_LABELS: Record<Cadence, string> = {
+  WEEKLY: 'Weekly',
+  BIWEEKLY: 'Every 2 weeks',
+  MONTHLY: 'Monthly',
+  QUARTERLY: 'Quarterly',
+  YEARLY: 'Yearly',
+};
+
+export const CERTAINTY_LABELS: Record<Certainty, string> = {
+  CONFIRMED: 'Confirmed',
+  ESTIMATED: 'Estimated',
+};
+
+export const SCHEDULE_TYPE_LABELS: Record<ScheduleType, string> = {
+  EXPENSE: 'Expense',
+  INCOME: 'Income',
+};
+
+export const OCCURRENCE_STATUS_LABELS: Record<OccurrenceStatus, string> = {
+  PENDING: 'Pending',
+  SKIPPED: 'Skipped',
+  SETTLED_WITH_TXN: 'Settled (matched)',
+  SETTLED_MANUAL_NO_TXN: 'Settled manually',
+};
+
+export const MATCH_BAND_LABELS: Record<MatchBand, string> = {
+  HIGH: 'High confidence',
+  MEDIUM: 'Medium confidence',
+  LOW: 'Low confidence',
 };

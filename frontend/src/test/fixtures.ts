@@ -1,7 +1,12 @@
 import type {
   Account,
   BalanceSnapshot,
+  Budget,
   Category,
+  MatchCandidate,
+  Occurrence,
+  RecurringRule,
+  RecurringRuleWriteResult,
   SnapshotTransactionDecision,
   Transaction,
   Transfer,
@@ -125,6 +130,91 @@ export function decision(
     reason: null,
     created_at: '2026-12-12T09:00:00Z',
     updated_at: '2026-12-12T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function budget(overrides: Partial<Budget> = {}): Budget {
+  return {
+    id: 'bud-1',
+    category_id: 'cat-1',
+    category_name: 'Groceries',
+    month: '2026-12',
+    month_start: '2026-12-01',
+    limit_inr: '12000.00',
+    spent_inr: '3000.50',
+    remaining_inr: '8999.50',
+    utilization_pct: '25.00',
+    is_over_budget: false,
+    created_at: '2026-12-01T09:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function recurringRule(overrides: Partial<RecurringRule> = {}): RecurringRule {
+  return {
+    id: 'rule-1',
+    account_id: 'acc-1',
+    category_id: null,
+    title: 'Rent',
+    rule_type: 'EXPENSE',
+    amount_inr: '25000.00',
+    certainty: null,
+    cadence: 'MONTHLY',
+    anchor_date: '2026-01-31',
+    end_date: null,
+    is_active: true,
+    note: null,
+    created_at: '2026-12-01T09:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function ruleWrite(
+  overrides: Partial<RecurringRuleWriteResult> = {},
+): RecurringRuleWriteResult {
+  return {
+    ...recurringRule(),
+    materialized: { created: 13, updated: 0, skipped: 0 },
+    ...overrides,
+  };
+}
+
+export function occurrence(overrides: Partial<Occurrence> = {}): Occurrence {
+  return {
+    id: 'occ-1',
+    rule_id: 'rule-1',
+    account_id: 'acc-1',
+    category_id: null,
+    title: 'Rent',
+    occurrence_type: 'EXPENSE',
+    expected_date: '2026-12-31',
+    expected_amount_inr: '25000.00',
+    certainty: null,
+    status: 'PENDING',
+    matched_transaction_id: null,
+    settled_date: null,
+    settled_amount_inr: null,
+    settlement_timezone: null,
+    settled_at: null,
+    settlement_note: null,
+    is_overdue: false,
+    created_at: '2026-12-01T09:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function matchCandidate(overrides: Partial<MatchCandidate> = {}): MatchCandidate {
+  return {
+    transaction: transaction({ id: 'txn-9', merchant_or_title: 'Rent December', amount_inr: '25000.00' }),
+    score: 100,
+    band: 'HIGH',
+    breakdown: { amount: 45, date: 30, account: 15, category_title: 10 },
+    date_distance_days: 0,
+    amount_difference_inr: '0.00',
     ...overrides,
   };
 }

@@ -107,7 +107,10 @@ describe('App authentication shell', () => {
             })
           : url.includes('/accounts') ||
               url.includes('/categories') ||
-              url.includes('/transactions')
+              url.includes('/transactions') ||
+              url.includes('/budgets') ||
+              url.includes('/recurring-rules') ||
+              url.includes('/occurrences')
             ? jsonResponse(200, [])
             : jsonResponse(200, {
               user_id: TEST_SESSION.userId,
@@ -169,6 +172,26 @@ describe('App authentication shell', () => {
       'http://localhost:8000/api/v1/transactions?limit=100',
       expect.objectContaining({ method: 'GET' }),
     );
+  });
+
+  it('opens the Budgets and Recurring tabs', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Budgets' }));
+    expect(screen.getByRole('tab', { name: 'Budgets' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Budgets' })).toBeInTheDocument();
+    expect(await screen.findByText(/No limits set for/)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/v1\/budgets\?month=\d{4}-\d{2}$/),
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
+    expect(await screen.findByRole('heading', { name: 'Recurring & Upcoming' })).toBeInTheDocument();
+    expect(await screen.findByText('No recurring rules yet.')).toBeInTheDocument();
+    expect(await screen.findByText(/Nothing pending in the next 60 days/)).toBeInTheDocument();
   });
 
   it('shows the profile panel and signs out when signed in', async () => {

@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-20 (Milestone 4 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-20 (Milestone 5 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -8,8 +8,9 @@ _Last updated: 2026-12-20 (Milestone 4 implemented and verified against PostgreS
 | M1: Repository foundation | **Implemented and verified locally against PostgreSQL 16.16.** No GitHub Actions run has been recorded here yet |
 | M2: Authentication, ownership & PostgreSQL RLS | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: browser sign-in against a real Supabase project; GitHub Actions |
 | M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Not yet verified: GitHub Actions (the workflow change is uncommitted); the UI in a browser against a real Supabase project |
-| M5–M12 | Not started |
+| M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `7c9d20a`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M6–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -127,6 +128,127 @@ _Last updated: 2026-12-20 (Milestone 4 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 5: what exists
+
+- **Migration `0005_budgets_recurring_occurrences`** (through
+  `run-migrations.sh`, like every revision):
+  - `app.budgets` (one limit per category and month, `month_start` on day 1,
+    `limit_inr > 0`).
+  - `app.recurring_rules` (cadence, anchor, optional end, `INCOME` certainty,
+    `is_active`).
+  - `app.scheduled_occurrences` (four statuses with the ADR-0009 status
+    coupling CHECK, partial unique indexes for rule/date and matched
+    transaction).
+  - Tenant-safe composite FKs; the nullable ones use
+    `ON DELETE SET NULL (<column>)`.
+  - Forced RLS with the fail-closed owner policy on all three tables.
+    `fde_rls_user`: `SELECT, INSERT, UPDATE, DELETE` on budgets;
+    `SELECT, INSERT, UPDATE` on rules and occurrences.
+  - See [DATA_MODEL.md](DATA_MODEL.md).
+- **Pure domain modules:**
+  - `backend/app/domain/recurrence.py`: anchor-relative dates with month-end
+    clamping (no drift), inclusive `end_date`, the materialization window.
+  - `backend/app/domain/reconciliation.py`: deterministic 0–100 scoring
+    (amount 45, date 30, account 15, category + title 10), bands HIGH/MEDIUM/
+    LOW, stable tie ordering; `Decimal` and `Fraction` only.
+- **Backend:**
+  - Models, repositories and services for budgets (spent computed in SQL:
+    EXPENSE − REFUND, voided excluded), recurring rules (validation +
+    idempotent materialization on every write) and occurrences (one-offs,
+    candidates, settle with a transaction, manual settlement, skip).
+  - `app/services/clock.py`: `local_today(timezone)` gives "today" in the
+    profile timezone; tests pin it.
+  - 14 routes under `/budgets`, `/recurring-rules` and `/occurrences`, all
+    with `CurrentUser` + `RlsSession` + `ActiveProfile`.
+  - See [API_CONTRACTS.md](API_CONTRACTS.md).
+- **Frontend:**
+  - Typed client functions with shape guards for budgets, rules,
+    occurrences and match candidates.
+  - "Budgets" tab: month picker, limit form (active expense categories
+    without a limit), per-category spent / remaining, a pace bar with a
+    month-progress marker and an On track / Ahead of pace / Over budget badge,
+    edit and delete (confirmation).
+  - "Recurring" tab: Overdue and Upcoming (next 60 days) pending items, a
+    scored match picker, manual settlement form, skip with confirmation; rules
+    list with deactivate/reactivate and "Show inactive"; new-rule form
+    (certainty only for income).
+- **CI:** the round trip now starts with `0004` → head (Milestone 5 alone)
+  and asserts the head is `0005_budgets_recurring_occurrences`.
+
+### Deviations and decisions (Milestone 5)
+
+1. **Certainty CHECK hardening.** The brief's literal
+   `rule_type = 'INCOME' AND certainty IN (...)` accepts an INCOME row with a
+   NULL certainty (a CHECK passes on NULL). Both certainty CHECKs add
+   `certainty IS NOT NULL`. Found by a test.
+2. **FK name abbreviated.** The matched-transaction FK name would be 68
+   bytes and PostgreSQL truncates at 63, so it is
+   `fk_scheduled_occurrences_user_id_matched_txn_id_transactions`. A test
+   guards the length of every M5 constraint and index name.
+3. **Materialization window** `[max(anchor, today − 31 d), today + 372 d]`
+   in the profile timezone. The 31-day lookback lets a rule created a few
+   days late still show the date it just missed as overdue.
+4. **Rule edits move only future PENDING rows.** Rows still on the schedule
+   follow the new account, category, title, amount and certainty; rows no
+   longer on it (or all of them when deactivated) become `SKIPPED` with an
+   explanatory note. Overdue PENDING, settled and skipped rows are never
+   changed. Limitation: reactivating a rule cannot revive an auto-skipped
+   date, because the unique `(user_id, rule_id, expected_date)` row already
+   exists; the user can add a one-off instead.
+5. **`rule_type` is immutable** (422 on PATCH). Changing EXPENSE ↔ INCOME
+   would invalidate certainty and every linked occurrence.
+6. **Candidate window ±31 days, at most 25 candidates.** Not fixed by the
+   brief.
+7. **`TRANSACTION_TYPE_MISMATCH` (422)** also covers refunds and transfer
+   legs: an EXPENSE occurrence is settled only by an EXPENSE transaction.
+   `TRANSACTION_VOIDED` (409) reuses the Milestone 4 code.
+8. **Additions to the brief's endpoint list:** `GET /recurring-rules/{id}`,
+   `GET /occurrences/{id}`, the `rule_id` and `offset` list filters, the
+   computed `is_overdue` field and the `materialized` summary on rule writes.
+9. **Manual settlement** cannot be dated after today in the profile
+   timezone (`SETTLEMENT_DATE_IN_FUTURE`). The server stores the profile
+   timezone in `settlement_timezone`; the request has no timezone field.
+10. **`ACCOUNT_ARCHIVED` friendly text** now also mentions scheduling items.
+
+### Milestone 5 verification (2026-12-20, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256`) and newly generated passwords, using the PostgreSQL 16.16
+binaries kept from Milestone 4 (no new download). `init-roles.sh` (unchanged)
+completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| `SELECT version()` | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004 → 0005`; post-migration "verified (no lingering membership, no CREATE on app)" |
+| `run-migrations.sh downgrade 0004…` / `upgrade head` / `current` | **PASS**: `0005 → 0004 → 0005`, `0005_budgets_recurring_occurrences (head)`; verified after each run (`exit=0` ×3) |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 120 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 120 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16) | **PASS**: **715 passed** in 266.37 s (514 before Milestone 5; 201 new: `test_m5_schema_rls` 57, `test_m5_api` 18, `test_recurrence` 17, `test_reconciliation` 49, `test_m5_schemas` 60; `test_alembic` round trip extended with 0005 → 0004 → head) |
+| Catalog: tables | `budgets`, `recurring_rules`, `scheduled_occurrences`: owner `fde_migrator`, `relrowsecurity = t`, `relforcerowsecurity = t` |
+| Catalog: policies | one `<table>_owner_isolation` each: `PERMISSIVE`, `{fde_rls_user}`, `ALL`, `USING` = `WITH CHECK` = the fail-closed predicate |
+| Catalog: privileges | `fde_rls_user`: `DELETE, INSERT, SELECT, UPDATE` on budgets; `INSERT, SELECT, UPDATE` on rules and occurrences (`DELETE = f`). No other grantee besides the owner |
+| Catalog: FK actions | `confdeltype = n` with `confdelsetcols` `{category_id}` (rules), `{category_id}`, `{rule_id}`, `{matched_transaction_id}` (occurrences); every other FK `a` (no action) |
+| Catalog: CHECKs / indexes | 12 CHECKs incl. hardened certainty and the status coupling; partial unique `ux_…_rule_id_expected_date` and `ux_…_matched_transaction_id`; longest name 60 bytes |
+| Catalog: provisioning | `fde_migrator` validator memberships **0**; validator `CREATE` on `app` **f**; functions in `app` unchanged (2) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 149 tests in 19 files (114 before Milestone 5) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 524.51 kB, over its 500 kB advisory limit; not an error) |
+| Live API smoke over HTTP | **NOT RUN** for M5 (the 18 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff and the kept logs |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Fixes made during verification:
+
+- The literal certainty CHECK accepted `INCOME` with NULL certainty
+  (deviation 1), and the 68-byte FK name was truncated (deviation 2).
+- `test_alembic.py` expected head `0004`; updated for `0005`.
+- mypy: a schema-test helper parameter widened to `str | None`.
+- ESLint: a loading-state reset moved out of an effect; the deprecated
+  `FormEvent` type is no longer used.
 
 ## Milestone 4: what exists
 
@@ -464,15 +586,15 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the M4 `run-migrations.sh` steps) | NOT RUN in this session (the M4 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps and the M5 `0004` round trip) | NOT RUN (M4 is committed but no run is recorded; the M5 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–4 verified only the bootstrap, role, authentication, RLS,
-profile, account, category, snapshot, transaction, transfer and decision
-checks listed above; those are not substitutes for the frozen `AT-*`
-definitions.
+Milestones 1–5 verified only the bootstrap, role, authentication, RLS,
+profile, account, category, snapshot, transaction, transfer, decision,
+budget, recurring-rule and occurrence checks listed above; those are not
+substitutes for the frozen `AT-*` definitions.
 
 ## Open items
 
@@ -496,3 +618,10 @@ definitions.
    deferred validator rejects transfer changes without `app.current_user_id`.
 8. Confirm against frozen v1.3 the Milestone 4 choices listed under
    "Deviations and decisions (Milestone 4)", especially items 1–5.
+9. Confirm against frozen v1.3 the Milestone 5 choices listed under
+   "Deviations and decisions (Milestone 5)", especially items 3–8.
+10. Voiding a transaction that settles an occurrence leaves the occurrence
+    `SETTLED_WITH_TXN` pointing at a voided transaction. Decide (later
+    milestone) whether voiding should reopen the occurrence or be blocked.
+11. Milestone 11: the deletion pipeline must also remove recurring rules and
+    scheduled occurrences (no application role has `DELETE` on them).

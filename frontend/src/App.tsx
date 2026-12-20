@@ -5,9 +5,11 @@ import { useState } from 'react';
 
 import { AccountsPanel } from './components/AccountsPanel.tsx';
 import { AuthPanel } from './components/AuthPanel.tsx';
+import { BudgetsPanel } from './components/BudgetsPanel.tsx';
 import { CategoriesPanel } from './components/CategoriesPanel.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
 import { ProfilePanel } from './components/ProfilePanel.tsx';
+import { RecurringPanel } from './components/RecurringPanel.tsx';
 import { TransactionsPanel } from './components/TransactionsPanel.tsx';
 
 export const APP_NAME = 'Financial Decision Engine';
@@ -16,6 +18,8 @@ export const APP_TAGLINE = 'Know before you spend';
 const TABS = [
   { id: 'accounts', label: 'Accounts & Balances' },
   { id: 'transactions', label: 'Transactions' },
+  { id: 'budgets', label: 'Budgets' },
+  { id: 'recurring', label: 'Recurring' },
   { id: 'categories', label: 'Categories' },
   { id: 'profile', label: 'Profile' },
 ] as const;
@@ -50,6 +54,8 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
+        {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
+        {tab === 'recurring' ? <RecurringPanel accessToken={accessToken} /> : null}
         {tab === 'categories' ? <CategoriesPanel accessToken={accessToken} /> : null}
         {tab === 'profile' ? <ProfilePanel accessToken={accessToken} /> : null}
       </div>

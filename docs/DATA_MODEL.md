@@ -2,21 +2,24 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Current state (Milestone 4)
+## Current state (Milestone 5)
 
-- Schema `app`, owned by `fde_migrator`, holds eight tables, all owned by
+- Schema `app`, owned by `fde_migrator`, holds eleven tables, all owned by
   `fde_migrator`:
   - `app.alembic_version` (Alembic);
   - `app.user_profiles` (revision `0002_user_profiles_and_rls`);
   - `app.accounts`, `app.categories` and `app.balance_snapshots` (revision
     `0003_accounts_categories_snapshots`);
   - `app.transfers`, `app.transactions` and `app.snapshot_transaction_decisions`
-    (revision `0004_transactions_transfers_decisions`).
+    (revision `0004_transactions_transfers_decisions`);
+  - `app.budgets`, `app.recurring_rules` and `app.scheduled_occurrences`
+    (revision `0005_budgets_recurring_occurrences`).
 - Two functions: `app.trg_reject_future_snapshot_boundary()` (owned by
   `fde_migrator`, M3) and `app.trg_verify_transfer_balance()` (owned by
-  **`fde_integrity_validator`**, M4).
+  **`fde_integrity_validator`**, M4). Milestone 5 adds none.
 - Schema `public` holds no relations.
-- No budget, recurrence, import, goal or deletion tables exist yet (Milestone 5+).
+- No import, savings-goal, allocation, alert, idempotency or deletion tables
+  exist yet (Milestone 6+).
 - Revision `0003` widens `app.alembic_version.version_num` from Alembic's
   default `varchar(32)` to `varchar(64)`, because its id is 34 characters long.
   The widening is conditional (skipped when already wide) and is kept on
@@ -405,9 +408,144 @@ bootstrap superuser.
 its owner (`SET LOCAL ROLE fde_integrity_validator`). So downgrades go through
 the wrapper too.
 
+## Milestone 5 tables (revision `0005_budgets_recurring_occurrences`)
+
+All three tables follow the Milestone 3/4 pattern: `REVOKE ALL` from
+`PUBLIC`/`anon`/`authenticated`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, one
+`<table>_owner_isolation` policy (`AS PERMISSIVE FOR ALL TO fde_rls_user`,
+`USING` and `WITH CHECK` both the fail-closed `app.current_user_id` predicate),
+`UNIQUE (user_id, id)` and tenant-safe composite FKs `(user_id, <ref>_id)`.
+The revision creates no function or trigger and needs no role switch, but it
+still runs only through `infra/postgres/run-migrations.sh`.
+
+| Table | `fde_rls_user` privileges | Why |
+|-------|---------------------------|-----|
+| `app.budgets` | `SELECT, INSERT, UPDATE, DELETE` | A monthly limit is a setting; removing it is allowed (the only `DELETE` grant in the schema) |
+| `app.recurring_rules` | `SELECT, INSERT, UPDATE` | Deactivated (`is_active = false`), never deleted |
+| `app.scheduled_occurrences` | `SELECT, INSERT, UPDATE` | Skipped or settled, never deleted ([ADR-0009](decisions/ADR-0009.md)) |
+
+No other role (validator, deletion roles, `fde_api_role` without
+`SET LOCAL ROLE`) has any privilege on them.
+
+### `app.budgets`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id` | `uuid` | PK, `gen_random_uuid()` |
+| `user_id` | `uuid` | FK → `user_profiles (user_id)` |
+| `category_id` | `uuid` | Composite FK `(user_id, category_id) → categories (user_id, id)` (no action: a category with budgets cannot be deleted) |
+| `month_start` | `date` | `CHECK (EXTRACT(DAY FROM month_start) = 1)` |
+| `limit_inr` | `numeric(14,2)` | `CHECK (limit_inr > 0)` |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+`UNIQUE (user_id, category_id, month_start)`: one limit per category and
+month (the API upserts on it). The API also requires an active `EXPENSE`
+category; the database does not (a category's kind is not in the FK).
+
+### `app.recurring_rules` ([ADR-0004](decisions/ADR-0004.md), [ADR-0005](decisions/ADR-0005.md))
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | as above |
+| `account_id` | `uuid` | Composite FK → `accounts` |
+| `category_id` | `uuid` | nullable; composite FK → `categories` **`ON DELETE SET NULL (category_id)`** |
+| `title` | `varchar(160)` | |
+| `rule_type` | `varchar(20)` | `EXPENSE` or `INCOME` |
+| `amount_inr` | `numeric(14,2)` | `> 0` |
+| `certainty` | `varchar(20)` | `INCOME` → `CONFIRMED` or `ESTIMATED` (required); `EXPENSE` → NULL |
+| `cadence` | `varchar(20)` | `WEEKLY`, `BIWEEKLY`, `MONTHLY`, `QUARTERLY`, `YEARLY` |
+| `anchor_date` | `date` | first occurrence |
+| `end_date` | `date` | nullable; `>= anchor_date` |
+| `is_active` | `boolean` | default `true` |
+| `note` | `varchar(280)` | nullable |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+### `app.scheduled_occurrences` ([ADR-0009](decisions/ADR-0009.md))
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | as above |
+| `rule_id` | `uuid` | nullable (NULL = one-off); composite FK → `recurring_rules` **`ON DELETE SET NULL (rule_id)`** |
+| `account_id` | `uuid` | Composite FK → `accounts` |
+| `category_id` | `uuid` | nullable; composite FK → `categories` **`ON DELETE SET NULL (category_id)`** |
+| `title` | `varchar(160)` | |
+| `occurrence_type` | `varchar(20)` | `EXPENSE` or `INCOME` |
+| `expected_date` | `date` | |
+| `expected_amount_inr` | `numeric(14,2)` | `> 0` |
+| `certainty` | `varchar(20)` | same rule as on recurring rules |
+| `status` | `varchar(30)` | `PENDING` (default), `SKIPPED`, `SETTLED_WITH_TXN`, `SETTLED_MANUAL_NO_TXN` |
+| `matched_transaction_id` | `uuid` | nullable; composite FK → `transactions` **`ON DELETE SET NULL (matched_transaction_id)`** |
+| `settled_date` | `date` | |
+| `settled_amount_inr` | `numeric(14,2)` | `> 0` when set |
+| `settlement_timezone` | `varchar(64)` | IANA name captured by the server (profile timezone) |
+| `settled_at` | `timestamptz` | |
+| `settlement_note` | `varchar(280)` | allowed in every status (skip reason, manual note) |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+`ck_scheduled_occurrences_status_fields` couples the settlement columns to
+`status`:
+
+| `status` | `matched_transaction_id` | `settled_date`, `settled_amount_inr` (> 0), `settled_at` | `settlement_timezone` |
+|----------|--------------------------|-----------------------------------------------------------|-----------------------|
+| `PENDING`, `SKIPPED` | NULL | NULL | NULL |
+| `SETTLED_WITH_TXN` | NOT NULL | NOT NULL | not constrained |
+| `SETTLED_MANUAL_NO_TXN` | NULL | NOT NULL | NOT NULL |
+
+Because of this coupling, deleting a transaction that settles an occurrence
+is rejected (the `SET NULL` action would leave a `SETTLED_WITH_TXN` row with
+no transaction, which fails the CHECK). No role can delete transactions
+anyway; the case is pinned by a test.
+
+Indexes:
+
+- `ux_scheduled_occurrences_user_id_rule_id_expected_date` — `UNIQUE
+  (user_id, rule_id, expected_date) WHERE rule_id IS NOT NULL`: one
+  occurrence per rule and date, which makes materialization idempotent
+  (`INSERT … ON CONFLICT DO NOTHING`).
+- `ux_scheduled_occurrences_user_id_matched_transaction_id` — `UNIQUE
+  (user_id, matched_transaction_id) WHERE matched_transaction_id IS NOT
+  NULL`: a transaction settles at most one occurrence.
+- `ix_scheduled_occurrences_user_id_expected_date (user_id, expected_date ASC,
+  id ASC)`: the list order.
+
+### Deviations from the brief's literal DDL (Milestone 5)
+
+1. **Certainty CHECKs test `certainty IS NOT NULL` explicitly.** A CHECK
+   passes when it evaluates to NULL, and `NULL IN ('CONFIRMED','ESTIMATED')`
+   is NULL, so the literal form accepted an `INCOME` row with no certainty.
+   Found by a test; both CHECKs are hardened.
+2. **Matched-transaction FK name.** The full name
+   `fk_scheduled_occurrences_user_id_matched_transaction_id_transactions` is
+   68 bytes, and PostgreSQL silently truncates identifiers to 63. It is
+   `fk_scheduled_occurrences_user_id_matched_txn_id_transactions` (60); a
+   test asserts every M5 constraint and index name is at most 63 bytes.
+
+### Recurrence and materialization ([ADR-0005](decisions/ADR-0005.md))
+
+`backend/app/domain/recurrence.py` is pure (no I/O, no clock):
+
+- `WEEKLY`/`BIWEEKLY`: `anchor + n × 7/14 days`.
+- `MONTHLY`/`QUARTERLY`/`YEARLY`: `anchor + n × 1/3/12 months`, computed from
+  the **anchor** each time and clamped to the month's last day (31 Jan →
+  28/29 Feb → 31 Mar; 29 Feb → 28 Feb in common years). Dates never drift.
+- `end_date` is inclusive.
+
+On every rule create or update the service materializes the window
+`[max(anchor, today − 31 days), today + 372 days]`, where `today` is the
+local date in the profile timezone:
+
+- missing dates are inserted as `PENDING` (unique index, `ON CONFLICT DO
+  NOTHING`);
+- **future** `PENDING` rows (`expected_date >= today`) still on the schedule
+  follow the rule's account, category, title, amount and certainty;
+- future `PENDING` rows no longer on the schedule, and all of them when the
+  rule is deactivated, become `SKIPPED` with an explanatory
+  `settlement_note`;
+- overdue `PENDING` rows and settled or skipped rows are never touched.
+
 ## Planned entities (later milestones)
 
-Budgets, recurring rules, scheduled occurrences, CSV imports, savings goals and
-others: *pending transcription from frozen v1.3*. All
+CSV imports, savings goals, planned allocations, alerts, idempotency keys,
+the deletion queue and others: *pending transcription from frozen v1.3*. All
 will live in schema `app` (`Base.metadata` is pinned to `schema="app"` with a
 fixed naming convention).

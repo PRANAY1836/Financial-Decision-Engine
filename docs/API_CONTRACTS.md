@@ -349,3 +349,150 @@ snapshot ([ADR-0001](decisions/ADR-0001.md)).
 | `GET /api/v1/accounts/{account_id}/snapshots/{snapshot_id}/decisions` | | **200** list ordered by `created_at, id` | 404 |
 
 Voided transactions may still carry a decision.
+
+## Budgets (Milestone 5)
+
+```json
+{
+  "id": "…",
+  "category_id": "…",
+  "category_name": "Groceries",
+  "month": "2026-12",
+  "month_start": "2026-12-01",
+  "limit_inr": "12000.00",
+  "spent_inr": "3000.50",
+  "remaining_inr": "8999.50",
+  "utilization_pct": "25.00",
+  "is_over_budget": false,
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+- `month` is `YYYY-MM` (years 2000–2999); anything else is 422.
+- `spent_inr` = non-voided `EXPENSE` minus non-voided `REFUND` transactions
+  in that category with `txn_date` inside the month, computed in SQL with
+  exact decimals. It can be negative (refunds larger than spending).
+- `remaining_inr = limit_inr − spent_inr` (negative when over).
+- `utilization_pct = spent_inr × 100 / limit_inr`, rounded half-up to two
+  decimals, as a decimal string. `is_over_budget = spent_inr > limit_inr`.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `PUT /api/v1/budgets/{category_id}/{month}` | `{limit_inr}` (positive decimal string, ≤ `999999999999.99`) | **200** budget (upsert: a second `PUT` changes the limit and keeps the `id`) | 404 (category unknown, malformed or another user's), 409 `CATEGORY_ARCHIVED`, 422 `BUDGET_CATEGORY_MUST_BE_EXPENSE`, 422 (bad month, non-positive or float limit, extra fields) |
+| `GET /api/v1/budgets?month=YYYY-MM` | `month` required | **200** list ordered by category name, then id | 422 |
+| `DELETE /api/v1/budgets/{budget_id}` | | **204** | 404 |
+
+## Recurring rules (Milestone 5)
+
+```json
+{
+  "id": "…",
+  "account_id": "…",
+  "category_id": null,
+  "title": "Rent",
+  "rule_type": "EXPENSE",
+  "amount_inr": "25000.00",
+  "certainty": null,
+  "cadence": "MONTHLY",
+  "anchor_date": "2026-01-31",
+  "end_date": null,
+  "is_active": true,
+  "note": null,
+  "created_at": "…Z",
+  "updated_at": "…Z",
+  "materialized": {"created": 13, "updated": 0, "skipped": 0}
+}
+```
+
+- `materialized` is returned by `POST` and `PATCH` only: how many
+  occurrences the write created, updated and auto-skipped (see
+  [DATA_MODEL.md](DATA_MODEL.md#recurrence-and-materialization-adr-0005)).
+- `INCOME` rules need `certainty` `CONFIRMED` or `ESTIMATED`; `EXPENSE` rules
+  must not send one (422 `VALIDATION_ERROR`).
+- `rule_type` cannot be changed after creation (422; create a new rule).
+- Rules are deactivated with `PATCH {"is_active": false}`, never deleted.
+  Deactivating skips every future `PENDING` occurrence; reactivating
+  re-creates only dates that have no row yet.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/recurring-rules` | `{account_id, title (1–160), rule_type: EXPENSE\|INCOME, amount_inr, cadence: WEEKLY\|BIWEEKLY\|MONTHLY\|QUARTERLY\|YEARLY, anchor_date, certainty?, category_id?, end_date? (≥ anchor_date), note? (≤ 280)}` | **201** rule + `materialized` | 404 (account or category), 409 `ACCOUNT_ARCHIVED`, 409 `CATEGORY_ARCHIVED`, 422 `CATEGORY_KIND_MISMATCH`, 422 `VALIDATION_ERROR` |
+| `GET /api/v1/recurring-rules` | `?include_inactive=false` | **200** list ordered active first, then title, id | 422 |
+| `GET /api/v1/recurring-rules/{rule_id}` | | **200** rule | 404 |
+| `PATCH /api/v1/recurring-rules/{rule_id}` | any of `account_id`, `category_id` (nullable), `title`, `amount_inr`, `certainty`, `cadence`, `anchor_date`, `end_date` (nullable), `is_active`, `note` (nullable); at least one | **200** rule + `materialized` | 404, 409 `ACCOUNT_ARCHIVED`, 409 `CATEGORY_ARCHIVED`, 422 `CATEGORY_KIND_MISMATCH`, 422 (`rule_type`, end before anchor, certainty rule, nulls for required fields) |
+
+## Scheduled occurrences (Milestone 5)
+
+```json
+{
+  "id": "…",
+  "rule_id": "…",
+  "account_id": "…",
+  "category_id": null,
+  "title": "Rent",
+  "occurrence_type": "EXPENSE",
+  "expected_date": "2026-12-31",
+  "expected_amount_inr": "25000.00",
+  "certainty": null,
+  "status": "PENDING",
+  "matched_transaction_id": null,
+  "settled_date": null,
+  "settled_amount_inr": null,
+  "settlement_timezone": null,
+  "settled_at": null,
+  "settlement_note": null,
+  "is_overdue": false,
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+- `is_overdue` = `PENDING` and `expected_date` before today in the profile
+  timezone (computed per response, not stored).
+- Only a `PENDING` occurrence can be settled or skipped; anything else is
+  409 `OCCURRENCE_NOT_PENDING`. Nothing is ever deleted.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/occurrences` (one-off) | `{account_id, title, occurrence_type: EXPENSE\|INCOME, expected_date, expected_amount_inr, certainty? (INCOME only, required), category_id?}` | **201** occurrence (`rule_id: null`) | 404, 409 `ACCOUNT_ARCHIVED`, 409 `CATEGORY_ARCHIVED`, 422 `CATEGORY_KIND_MISMATCH`, 422 `VALIDATION_ERROR` |
+| `GET /api/v1/occurrences` | `?from_date`, `?to_date` (inclusive), `?status`, `?occurrence_type`, `?account_id`, `?rule_id`, `?limit=1..200` (default 50), `?offset≥0` | **200** list ordered by `expected_date, id` | 422 (bad enum or id, `from_date > to_date`) |
+| `GET /api/v1/occurrences/{occurrence_id}` | | **200** occurrence | 404 |
+| `GET /api/v1/occurrences/{occurrence_id}/match-candidates` | | **200** up to 25 candidates, best first | 404, 409 `OCCURRENCE_NOT_PENDING` |
+| `POST /api/v1/occurrences/{occurrence_id}/settle-with-transaction` | `{transaction_id}` | **200** occurrence (`SETTLED_WITH_TXN`; `settled_date` / `settled_amount_inr` taken from the transaction) | 404 (occurrence or transaction), 409 `OCCURRENCE_NOT_PENDING`, 409 `TRANSACTION_VOIDED`, 409 `TRANSACTION_ALREADY_MATCHED`, 422 `TRANSACTION_TYPE_MISMATCH` (other type, refund, or transfer leg) |
+| `POST /api/v1/occurrences/{occurrence_id}/settle-manual` | `{settled_date, settled_amount_inr, settlement_note?}` (no timezone field: extra fields are 422) | **200** occurrence (`SETTLED_MANUAL_NO_TXN`, `settlement_timezone` = profile timezone) | 404, 409 `OCCURRENCE_NOT_PENDING`, 422 `SETTLEMENT_DATE_IN_FUTURE` (after today in the profile timezone), 422 |
+| `POST /api/v1/occurrences/{occurrence_id}/skip` | optional `{settlement_note?}` | **200** occurrence (`SKIPPED`) | 404, 409 `OCCURRENCE_NOT_PENDING` |
+
+### Match candidate
+
+```json
+{
+  "transaction": { "…": "transaction object (Milestone 4)" },
+  "score": 100,
+  "band": "HIGH",
+  "breakdown": {"amount": 45, "date": 30, "account": 15, "category_title": 10},
+  "date_distance_days": 0,
+  "amount_difference_inr": "0.00"
+}
+```
+
+Candidates are non-voided, non-transfer transactions of the occurrence's type
+with `txn_date` within ±31 days of `expected_date` that do not already settle
+another occurrence. Scoring (`backend/app/domain/reconciliation.py`, pure and
+deterministic, integers only):
+
+| Component | Points |
+|-----------|--------|
+| Amount (vs expected) | exact 45; within ±2% 35; ±5% 25; ±10% 15; else 0 |
+| Date distance | 0 days 30; ≤ 2 days 24; ≤ 5 days 16; ≤ 10 days 8; else 0 |
+| Account | same account 15 |
+| Category + title | same non-null category 6, plus title token overlap 0–4 (`floor(4 × |A∩B| / min(|A|,|B|))` over case-folded alphanumeric tokens of ≥ 2 characters); capped at 10 |
+
+Bands: `HIGH` ≥ 85, `MEDIUM` 60–84, `LOW` 40–59; below 40 is not returned.
+Ties sort by smaller date distance, then smaller amount difference, then
+transaction id (descending as a string). The score is advisory: the user
+always picks the transaction.
+
+Every Milestone 5 route needs a Bearer token (401), runs inside the RLS
+transaction, returns 404 for unknown, malformed or another user's ids, and
+returns 403 `ACCOUNT_DELETION_IN_PROGRESS` while deletion is pending.

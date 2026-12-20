@@ -2,7 +2,7 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Implemented in Milestones 1–4
+## Implemented in Milestones 1–5
 
 | Control | Where | Verified by |
 |---------|-------|-------------|
@@ -43,6 +43,12 @@
 | **M4:** IDOR: unknown, malformed or another user's transaction, transfer, account, category or snapshot ids give **404**. Category and account rows are locked `FOR SHARE` while a transaction or transfer is created (both accounts in a fixed order) | services, `parse_resource_id` | `test_transactions_api.py` (`test_other_users_transactions_are_404`, `test_decisions_reject_other_accounts_and_users`, transfer ownership) |
 | **M4:** Lockout covers all 10 Milestone 4 routes (403 `ACCOUNT_DELETION_IN_PROGRESS`), and nothing is written | `ActiveProfile` | `test_deletion_lockout_blocks_every_m4_route` |
 | **M4:** The browser uses only the FastAPI client for transactions, transfers and decisions; amounts stay decimal strings (no float arithmetic), and response shapes are validated | `frontend/src/lib/apiClient.ts` | `transactionsApi.test.ts`, `TransactionsPanel.test.tsx` |
+| **M5:** `app.budgets`, `app.recurring_rules`, `app.scheduled_occurrences`: RLS enabled and forced, one fail-closed owner policy each, `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`. `fde_rls_user` has `DELETE` on **budgets only**; rules and occurrences get `SELECT, INSERT, UPDATE` (deactivated, skipped or settled, never deleted). No other role has any privilege | `0005` | `test_m5_schema_rls.py` (catalog, policies, per-role privileges, isolation, `DELETE` denied on rules and occurrences, budget delete allowed) |
+| **M5:** Tenant-safe composite FKs to accounts, categories, rules and transactions; nullable ones use `ON DELETE SET NULL (<column>)` so `user_id` is never cleared. An occurrence can never point at another user's account, rule, category or transaction, even for the superuser | `0005` | `test_m5_schema_rls.py` cross-tenant FK tests (23503), `pg_constraint` `confdeltype`/`confdelsetcols` checks |
+| **M5:** ADR-0009 status coupling enforced by the database (`ck_scheduled_occurrences_status_fields`); a transaction settles at most one occurrence (partial unique index), and the API locks the occurrence and the transaction `FOR UPDATE` while settling | `0005`, `app/services/occurrences.py` | CHECK and uniqueness tests, `TRANSACTION_ALREADY_MATCHED` API test |
+| **M5:** `settlement_timezone` and the "not in the future" check use the **server's** profile timezone; the client cannot send a timezone (`extra="forbid"`) | `app/api/v1/schemas/recurring.py`, `app/services/occurrences.py` | `test_m5_api.py` (pinned clock), `test_m5_schemas.py` |
+| **M5:** IDOR and lockout: unknown, malformed or another user's budget, category, rule, occurrence or transaction ids give 404; all 14 Milestone 5 routes return 403 `ACCOUNT_DELETION_IN_PROGRESS` during deletion and write nothing | services, `parse_resource_id`, `ActiveProfile` | `test_m5_api.py` |
+| **M5:** The browser reaches budgets, rules and occurrences only through the FastAPI client; money stays decimal strings, shapes are validated | `frontend/src/lib/apiClient.ts` | `recurringApi.test.ts`, panel tests |
 
 ## Test-only credential
 
@@ -54,8 +60,8 @@ password, because `pg_authid` is superuser-only. The application never reads it.
 
 Data deletion pipeline and the route that sets `deletion_requested_at`
 (Milestone 11; it must also remove accounts, categories, snapshots,
-transactions, transfers and decisions, which no application role can delete
-today, and must run transfer deletions inside the owner's RLS context because
+transactions, transfers, decisions, recurring rules and scheduled
+occurrences, which no application role can delete today, and must run transfer deletions inside the owner's RLS context because
 the deferred validator fails closed without it); rate limiting; security headers at the hosting edge (M12).
 Browser sign-in against a real Supabase project has not been exercised
 (no project credentials in this environment). *Privacy requirements pending transcription from frozen v1.3.*

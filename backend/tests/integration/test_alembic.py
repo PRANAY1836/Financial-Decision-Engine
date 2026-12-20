@@ -1,4 +1,4 @@
-"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline .. M4 transactions).
+"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline .. M5 budgets/recurring).
 
 Every upgrade and downgrade goes through infra/postgres/run-migrations.sh, like
 CI: revision 0004 needs the wrapper's temporary fde_integrity_validator
@@ -18,7 +18,8 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from tests.integration.migrations import migrate, run_migrations, wrapper_log
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-HEAD = "0004_transactions_transfers_decisions"
+HEAD = "0005_budgets_recurring_occurrences"
+M4 = "0004_transactions_transfers_decisions"
 M3 = "0003_accounts_categories_snapshots"
 M2 = "0002_user_profiles_and_rls"
 BASELINE = "0001_baseline_app_schema"
@@ -31,10 +32,15 @@ HEAD_TABLES = {
     "transfers": "fde_migrator",
     "transactions": "fde_migrator",
     "snapshot_transaction_decisions": "fde_migrator",
+    "budgets": "fde_migrator",
+    "recurring_rules": "fde_migrator",
+    "scheduled_occurrences": "fde_migrator",
 }
+M5_ONLY_TABLES = {"budgets", "recurring_rules", "scheduled_occurrences"}
+M4_TABLES = {name: owner for name, owner in HEAD_TABLES.items() if name not in M5_ONLY_TABLES}
 M3_TABLES = {
     name: owner
-    for name, owner in HEAD_TABLES.items()
+    for name, owner in M4_TABLES.items()
     if name not in {"transfers", "transactions", "snapshot_transaction_decisions"}
 }
 
@@ -116,8 +122,8 @@ def _assert_head(conn: Connection) -> None:
     conn.rollback()
     assert _versions(conn) == [HEAD]
     assert _app_tables(conn) == HEAD_TABLES
-    # 1 (profiles) + 3 (M3) + 3 owner policies + 2 validator read policies (M4).
-    assert _policies(conn) == 9
+    # 1 (profiles) + 3 (M3) + 3 owner + 2 validator read policies (M4) + 3 (M5).
+    assert _policies(conn) == 12
     assert _forced_rls_tables(conn) == set(HEAD_TABLES) - {"alembic_version"}
     assert _app_functions(conn) == [
         "trg_reject_future_snapshot_boundary",
@@ -137,6 +143,21 @@ def _assert_head(conn: Connection) -> None:
     conn.rollback()  # never hold catalog/version-table locks across a migration
 
 
+def _assert_m4(conn: Connection) -> None:
+    conn.rollback()
+    assert _versions(conn) == [M4]
+    assert _app_tables(conn) == M4_TABLES
+    assert _policies(conn) == 9
+    assert _forced_rls_tables(conn) == set(M4_TABLES) - {"alembic_version"}
+    assert _app_functions(conn) == [
+        "trg_reject_future_snapshot_boundary",
+        "trg_verify_transfer_balance",
+    ]
+    assert _public_relations(conn) == 0
+    assert _validator_memberships(conn) == 0
+    conn.rollback()
+
+
 def _assert_m3(conn: Connection) -> None:
     conn.rollback()
     assert _versions(conn) == [M3]
@@ -153,7 +174,13 @@ def test_upgrade_downgrade_upgrade_round_trip(
     migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    # Milestone 4 alone: down to 0003 (drops the validator-owned function) and up.
+    # Milestone 5 alone: 0005 -> 0004 -> head.
+    migrate(db_env, "downgrade", M4)
+    _assert_m4(migrator_conn)
+    migrate(db_env, "upgrade", "head")
+    _assert_head(migrator_conn)
+
+    # Milestone 4: down to 0003 (drops the validator-owned function) and up.
     migrate(db_env, "downgrade", M3)
     _assert_m3(migrator_conn)
 
@@ -166,7 +193,7 @@ def test_upgrade_downgrade_upgrade_round_trip(
     migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    # Milestones 3-4: back to Milestone 2 and forward again.
+    # Milestones 3-5: back to Milestone 2 and forward again.
     migrate(db_env, "downgrade", M2)
     migrator_conn.rollback()
     assert _versions(migrator_conn) == [M2]

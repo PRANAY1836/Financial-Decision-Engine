@@ -148,6 +148,8 @@ jobs:
         run: |
           set -euo pipefail
           migrate() { bash infra/postgres/run-migrations.sh "$@"; }
+          migrate downgrade 0004_transactions_transfers_decisions
+          migrate upgrade head
           migrate downgrade 0003_accounts_categories_snapshots
           migrate upgrade head
           migrate downgrade 0002_user_profiles_and_rls
@@ -157,6 +159,8 @@ jobs:
           migrate downgrade base
           migrate upgrade head
           migrate current
+          head="$(psql -X -At -d "$POSTGRES_DB" -c "SELECT version_num FROM app.alembic_version")"
+          test "$head" = "0005_budgets_recurring_occurrences"
           # Fail closed: the temporary membership must never outlive a run.
           lingering="$(psql -X -At -d "$POSTGRES_DB" -c \
             "SELECT count(*) FROM pg_auth_members WHERE roleid = 'fde_integrity_validator'::regrole AND member = 'fde_migrator'::regrole")"

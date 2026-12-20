@@ -804,3 +804,410 @@ export async function recordSnapshotDecision(
   const body = await apiRequest(path, { method: 'PUT', accessToken, body: decision });
   return requireShape(body, isDecision, 'Decision');
 }
+
+// --- /api/v1/budgets (Milestone 5) ------------------------------------------------------
+
+export const BUDGET_CATEGORY_MUST_BE_EXPENSE = 'BUDGET_CATEGORY_MUST_BE_EXPENSE';
+
+export interface Budget {
+  id: string;
+  category_id: string;
+  category_name: string;
+  /** "YYYY-MM". */
+  month: string;
+  month_start: string;
+  limit_inr: string;
+  /** Non-voided expenses minus non-voided refunds; negative when refunds exceed spending. */
+  spent_inr: string;
+  remaining_inr: string;
+  /** spent / limit × 100 as a two-decimal string, e.g. "116.68". */
+  utilization_pct: string;
+  is_over_budget: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+const PERCENT_STRING = /^-?\d+\.\d{2}$/;
+
+function isBudget(value: unknown): value is Budget {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.category_id === 'string' &&
+    typeof value.category_name === 'string' &&
+    typeof value.month === 'string' &&
+    typeof value.month_start === 'string' &&
+    isPositiveInr(value.limit_inr) &&
+    typeof value.spent_inr === 'string' &&
+    INR_STRING.test(value.spent_inr) &&
+    typeof value.remaining_inr === 'string' &&
+    INR_STRING.test(value.remaining_inr) &&
+    typeof value.utilization_pct === 'string' &&
+    PERCENT_STRING.test(value.utilization_pct) &&
+    typeof value.is_over_budget === 'boolean'
+  );
+}
+
+export async function listBudgets(
+  accessToken: string,
+  month: string,
+  signal?: AbortSignal,
+): Promise<Budget[]> {
+  const body = await apiRequest(withQuery('/budgets', { month }), {
+    accessToken,
+    ...(signal ? { signal } : {}),
+  });
+  return requireList(body, isBudget, 'Budgets');
+}
+
+/** Creates or replaces the monthly limit for one EXPENSE category. */
+export async function setBudget(
+  accessToken: string,
+  categoryId: string,
+  month: string,
+  limitInr: string,
+): Promise<Budget> {
+  const path = `/budgets/${encodeURIComponent(categoryId)}/${encodeURIComponent(month)}`;
+  const body = await apiRequest(path, { method: 'PUT', accessToken, body: { limit_inr: limitInr } });
+  return requireShape(body, isBudget, 'Budget');
+}
+
+export async function deleteBudget(accessToken: string, budgetId: string): Promise<void> {
+  await apiRequest(`/budgets/${encodeURIComponent(budgetId)}`, { method: 'DELETE', accessToken });
+}
+
+// --- /api/v1/recurring-rules and /api/v1/occurrences (Milestone 5) ----------------------
+
+export const CADENCES = ['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'] as const;
+export type Cadence = (typeof CADENCES)[number];
+export type ScheduleType = 'EXPENSE' | 'INCOME';
+export const CERTAINTIES = ['CONFIRMED', 'ESTIMATED'] as const;
+export type Certainty = (typeof CERTAINTIES)[number];
+export const OCCURRENCE_STATUSES = [
+  'PENDING',
+  'SKIPPED',
+  'SETTLED_WITH_TXN',
+  'SETTLED_MANUAL_NO_TXN',
+] as const;
+export type OccurrenceStatus = (typeof OCCURRENCE_STATUSES)[number];
+export type MatchBand = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export const OCCURRENCE_NOT_PENDING = 'OCCURRENCE_NOT_PENDING';
+export const TRANSACTION_ALREADY_MATCHED = 'TRANSACTION_ALREADY_MATCHED';
+export const TRANSACTION_TYPE_MISMATCH = 'TRANSACTION_TYPE_MISMATCH';
+export const SETTLEMENT_DATE_IN_FUTURE = 'SETTLEMENT_DATE_IN_FUTURE';
+
+export interface RecurringRule {
+  id: string;
+  account_id: string;
+  category_id: string | null;
+  title: string;
+  rule_type: ScheduleType;
+  amount_inr: string;
+  certainty: Certainty | null;
+  cadence: Cadence;
+  anchor_date: string;
+  end_date: string | null;
+  is_active: boolean;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MaterializationSummary {
+  created: number;
+  updated: number;
+  skipped: number;
+}
+
+export interface RecurringRuleWriteResult extends RecurringRule {
+  materialized: MaterializationSummary;
+}
+
+export interface RecurringRuleCreate {
+  account_id: string;
+  title: string;
+  rule_type: ScheduleType;
+  amount_inr: string;
+  cadence: Cadence;
+  anchor_date: string;
+  category_id?: string;
+  /** Required for INCOME, never sent for EXPENSE. */
+  certainty?: Certainty;
+  end_date?: string;
+  note?: string;
+}
+
+export interface RecurringRuleUpdate {
+  account_id?: string;
+  category_id?: string | null;
+  title?: string;
+  amount_inr?: string;
+  certainty?: Certainty;
+  cadence?: Cadence;
+  anchor_date?: string;
+  end_date?: string | null;
+  is_active?: boolean;
+  note?: string | null;
+}
+
+export interface Occurrence {
+  id: string;
+  rule_id: string | null;
+  account_id: string;
+  category_id: string | null;
+  title: string;
+  occurrence_type: ScheduleType;
+  expected_date: string;
+  expected_amount_inr: string;
+  certainty: Certainty | null;
+  status: OccurrenceStatus;
+  matched_transaction_id: string | null;
+  settled_date: string | null;
+  settled_amount_inr: string | null;
+  /** Captured by the server (profile timezone) on manual settlement. */
+  settlement_timezone: string | null;
+  settled_at: string | null;
+  settlement_note: string | null;
+  /** PENDING and dated before today in the profile timezone. */
+  is_overdue: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OccurrenceCreate {
+  account_id: string;
+  title: string;
+  occurrence_type: ScheduleType;
+  expected_date: string;
+  expected_amount_inr: string;
+  category_id?: string;
+  certainty?: Certainty;
+}
+
+export interface OccurrenceFilters {
+  fromDate?: string;
+  toDate?: string;
+  status?: OccurrenceStatus;
+  occurrenceType?: ScheduleType;
+  accountId?: string;
+  ruleId?: string;
+  /** 1–200, API default 50. */
+  limit?: number;
+  offset?: number;
+}
+
+export interface MatchCandidate {
+  transaction: Transaction;
+  /** Deterministic 0–100 score; only candidates scoring 40 or more are returned. */
+  score: number;
+  band: MatchBand;
+  breakdown: { amount: number; date: number; account: number; category_title: number };
+  date_distance_days: number;
+  amount_difference_inr: string;
+}
+
+export interface ManualSettlement {
+  settled_date: string;
+  settled_amount_inr: string;
+  settlement_note?: string;
+}
+
+const isScheduleType = (value: unknown): value is ScheduleType =>
+  value === 'EXPENSE' || value === 'INCOME';
+const isCertainty = (value: unknown): value is Certainty | null =>
+  value === null || (CERTAINTIES as readonly unknown[]).includes(value);
+const isNullablePositiveInr = (value: unknown): value is string | null =>
+  value === null || isPositiveInr(value);
+
+function isRecurringRule(value: unknown): value is RecurringRule {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.account_id === 'string' &&
+    isNullableString(value.category_id) &&
+    typeof value.title === 'string' &&
+    isScheduleType(value.rule_type) &&
+    isPositiveInr(value.amount_inr) &&
+    isCertainty(value.certainty) &&
+    (CADENCES as readonly unknown[]).includes(value.cadence) &&
+    typeof value.anchor_date === 'string' &&
+    isNullableString(value.end_date) &&
+    typeof value.is_active === 'boolean' &&
+    isNullableString(value.note)
+  );
+}
+
+function isRuleWriteResult(value: unknown): value is RecurringRuleWriteResult {
+  if (!isRecurringRule(value) || !('materialized' in value)) {
+    return false;
+  }
+  const summary: unknown = value.materialized;
+  return (
+    isRecord(summary) &&
+    typeof summary.created === 'number' &&
+    typeof summary.updated === 'number' &&
+    typeof summary.skipped === 'number'
+  );
+}
+
+function isOccurrence(value: unknown): value is Occurrence {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    isNullableString(value.rule_id) &&
+    typeof value.account_id === 'string' &&
+    isNullableString(value.category_id) &&
+    typeof value.title === 'string' &&
+    isScheduleType(value.occurrence_type) &&
+    typeof value.expected_date === 'string' &&
+    isPositiveInr(value.expected_amount_inr) &&
+    isCertainty(value.certainty) &&
+    (OCCURRENCE_STATUSES as readonly unknown[]).includes(value.status) &&
+    isNullableString(value.matched_transaction_id) &&
+    isNullableString(value.settled_date) &&
+    isNullablePositiveInr(value.settled_amount_inr) &&
+    isNullableString(value.settlement_timezone) &&
+    isNullableString(value.settled_at) &&
+    isNullableString(value.settlement_note) &&
+    typeof value.is_overdue === 'boolean'
+  );
+}
+
+function isMatchCandidate(value: unknown): value is MatchCandidate {
+  if (!isRecord(value) || !isRecord(value.breakdown)) {
+    return false;
+  }
+  return (
+    isTransaction(value.transaction) &&
+    typeof value.score === 'number' &&
+    (value.band === 'HIGH' || value.band === 'MEDIUM' || value.band === 'LOW') &&
+    typeof value.breakdown.amount === 'number' &&
+    typeof value.breakdown.date === 'number' &&
+    typeof value.breakdown.account === 'number' &&
+    typeof value.breakdown.category_title === 'number' &&
+    typeof value.date_distance_days === 'number' &&
+    typeof value.amount_difference_inr === 'string' &&
+    INR_STRING.test(value.amount_difference_inr)
+  );
+}
+
+const rulePath = (ruleId: string) => `/recurring-rules/${encodeURIComponent(ruleId)}`;
+const occurrencePath = (occurrenceId: string) => `/occurrences/${encodeURIComponent(occurrenceId)}`;
+
+export async function listRecurringRules(
+  accessToken: string,
+  options: { includeInactive?: boolean; signal?: AbortSignal } = {},
+): Promise<RecurringRule[]> {
+  const path = withQuery('/recurring-rules', {
+    include_inactive: options.includeInactive ? true : undefined,
+  });
+  const body = await apiRequest(path, {
+    accessToken,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  return requireList(body, isRecurringRule, 'Recurring rules');
+}
+
+/** Creates the rule and materializes its PENDING occurrences (about a year ahead). */
+export async function createRecurringRule(
+  accessToken: string,
+  rule: RecurringRuleCreate,
+): Promise<RecurringRuleWriteResult> {
+  const body = await apiRequest('/recurring-rules', { method: 'POST', accessToken, body: rule });
+  return requireShape(body, isRuleWriteResult, 'Recurring rule');
+}
+
+/** Updates or deactivates a rule; future PENDING occurrences follow it. */
+export async function updateRecurringRule(
+  accessToken: string,
+  ruleId: string,
+  changes: RecurringRuleUpdate,
+): Promise<RecurringRuleWriteResult> {
+  const body = await apiRequest(rulePath(ruleId), { method: 'PATCH', accessToken, body: changes });
+  return requireShape(body, isRuleWriteResult, 'Recurring rule');
+}
+
+export async function listOccurrences(
+  accessToken: string,
+  filters: OccurrenceFilters = {},
+  signal?: AbortSignal,
+): Promise<Occurrence[]> {
+  const path = withQuery('/occurrences', {
+    from_date: filters.fromDate,
+    to_date: filters.toDate,
+    status: filters.status,
+    occurrence_type: filters.occurrenceType,
+    account_id: filters.accountId,
+    rule_id: filters.ruleId,
+    limit: filters.limit,
+    offset: filters.offset,
+  });
+  const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
+  return requireList(body, isOccurrence, 'Occurrences');
+}
+
+export async function createOccurrence(
+  accessToken: string,
+  occurrence: OccurrenceCreate,
+): Promise<Occurrence> {
+  const body = await apiRequest('/occurrences', { method: 'POST', accessToken, body: occurrence });
+  return requireShape(body, isOccurrence, 'Occurrence');
+}
+
+/** Scored candidate transactions (best first) for a PENDING occurrence. */
+export async function getMatchCandidates(
+  accessToken: string,
+  occurrenceId: string,
+): Promise<MatchCandidate[]> {
+  const body = await apiRequest(`${occurrencePath(occurrenceId)}/match-candidates`, {
+    accessToken,
+  });
+  return requireList(body, isMatchCandidate, 'Match candidates');
+}
+
+export async function settleWithTransaction(
+  accessToken: string,
+  occurrenceId: string,
+  transactionId: string,
+): Promise<Occurrence> {
+  const body = await apiRequest(`${occurrencePath(occurrenceId)}/settle-with-transaction`, {
+    method: 'POST',
+    accessToken,
+    body: { transaction_id: transactionId },
+  });
+  return requireShape(body, isOccurrence, 'Occurrence');
+}
+
+/** Settles without a transaction; the server records the profile timezone. */
+export async function settleManually(
+  accessToken: string,
+  occurrenceId: string,
+  settlement: ManualSettlement,
+): Promise<Occurrence> {
+  const body = await apiRequest(`${occurrencePath(occurrenceId)}/settle-manual`, {
+    method: 'POST',
+    accessToken,
+    body: settlement,
+  });
+  return requireShape(body, isOccurrence, 'Occurrence');
+}
+
+export async function skipOccurrence(
+  accessToken: string,
+  occurrenceId: string,
+  note?: string,
+): Promise<Occurrence> {
+  const body = await apiRequest(`${occurrencePath(occurrenceId)}/skip`, {
+    method: 'POST',
+    accessToken,
+    ...(note ? { body: { settlement_note: note } } : {}),
+  });
+  return requireShape(body, isOccurrence, 'Occurrence');
+}

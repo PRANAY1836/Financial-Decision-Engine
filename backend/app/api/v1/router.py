@@ -4,9 +4,12 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     accounts,
+    budgets,
     categories,
     health,
     me,
+    occurrences,
+    recurring_rules,
     snapshot_decisions,
     transactions,
     transfers,
@@ -22,3 +25,6 @@ api_router.include_router(categories.router)
 api_router.include_router(transactions.router)
 api_router.include_router(transfers.router)
 api_router.include_router(snapshot_decisions.router)
+api_router.include_router(budgets.router)
+api_router.include_router(recurring_rules.router)
+api_router.include_router(occurrences.router)
