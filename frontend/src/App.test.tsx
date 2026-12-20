@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App.tsx';
 import { fakeAuthGateway, TEST_SESSION } from './test/fakeAuthGateway.ts';
+import { stsResponse } from './test/fixtures.ts';
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -105,7 +106,9 @@ describe('App authentication shell', () => {
               environment: 'local',
               request_id: 'abc-12345678',
             })
-          : url.includes('/accounts') ||
+          : url.includes('/sts')
+            ? jsonResponse(200, stsResponse())
+            : url.includes('/accounts') ||
               url.includes('/categories') ||
               url.includes('/transactions') ||
               url.includes('/budgets') ||
@@ -142,12 +145,21 @@ describe('App authentication shell', () => {
     expect(await screen.findByText(/Backend healthy/)).toBeInTheDocument();
   });
 
-  it('shows the signed-in tabs, opens Accounts first and switches tabs', async () => {
+  it('shows the signed-in tabs, opens Overview first and switches tabs', async () => {
     const fetchMock = routedFetch();
     vi.stubGlobal('fetch', fetchMock);
     render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
 
-    const accountsTab = await screen.findByRole('tab', { name: 'Accounts & Balances' });
+    const overviewTab = await screen.findByRole('tab', { name: 'Overview' });
+    expect(overviewTab).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('sts-amount')).toHaveTextContent('₹22,400.00');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/sts',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Accounts & Balances' }));
+    const accountsTab = screen.getByRole('tab', { name: 'Accounts & Balances' });
     expect(accountsTab).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByRole('heading', { name: 'Accounts & Balances' })).toBeInTheDocument();
     expect(await screen.findByText(/No accounts yet/)).toBeInTheDocument();

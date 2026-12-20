@@ -13,6 +13,7 @@ from app.api.v1.endpoints import (
     recurring_rules,
     savings,
     snapshot_decisions,
+    sts,
     transactions,
     transfers,
 )
@@ -33,3 +34,4 @@ api_router.include_router(occurrences.router)
 api_router.include_router(savings.router)
 api_router.include_router(savings.allocations_router)
 api_router.include_router(imports.router)
+api_router.include_router(sts.router)

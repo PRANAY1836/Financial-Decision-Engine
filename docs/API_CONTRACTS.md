@@ -666,3 +666,54 @@ skipped).
 Every Milestone 6 route needs a Bearer token (401), runs inside the RLS
 transaction, returns 404 for unknown, malformed or another user's ids, and
 returns 403 `ACCOUNT_DELETION_IN_PROGRESS` while deletion is pending.
+
+## Safe-to-Spend (Milestone 7)
+
+### `GET /api/v1/sts`
+
+Read-only. Needs a Bearer token (**401**), runs inside the RLS transaction,
+and returns **403 `ACCOUNT_DELETION_IN_PROGRESS`** while deletion is pending
+(checked before the query parameters). The rules are in
+[FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-7-cash-flow-projection-safe-to-spend-and-the-horizon-cliff).
+
+| Query parameter | Values | Default |
+|-----------------|--------|---------|
+| `horizon_days` | integer `1..365` | profile `default_horizon_days` |
+| `income_certainty` | `CONFIRMED_ONLY` or `INCLUDE_ESTIMATED` | profile `default_income_certainty` |
+| `safety_buffer_inr` | non-negative decimal string, at most 2 places (`"2500"`, `"2500.50"`) | profile `safety_buffer_inr` |
+
+Out-of-range or malformed values (`horizon_days=0` or `366`, an unknown
+certainty, a negative, 3-decimal, exponent or `NaN` buffer) and **unknown
+parameters** are **422 `VALIDATION_ERROR`**.
+
+**200** response. Every amount is a two-decimal string; projected amounts are
+sums, so they may be negative and are not bounded by `NUMERIC(14,2)`
+(pattern `^-?\d+\.\d{2}$`). `as_of` is UTC (`...Z`); dates are
+`YYYY-MM-DD`.
+
+| Field | Meaning |
+|-------|---------|
+| `as_of`, `d0`, `timezone` | Service clock, its local date, the profile timezone |
+| `horizon_days`, `income_certainty`, `safety_buffer_inr` | The parameters actually used (query or profile) |
+| `includes_estimated_income` | `true` in the `INCLUDE_ESTIMATED` scenario |
+| `safe_to_spend_inr` | `max(0, min_unencumbered_balance_inr - safety_buffer_inr)` |
+| `current_liquid_balance_inr` | L on `d0`: replayed balances of the active accounts |
+| `current_unencumbered_balance_inr` | `current_liquid_balance_inr - total_earmarked_inr` |
+| `total_earmarked_inr` | Earmarks dated on or before `d0` (`E_cum(d0)`) |
+| `earmarked_through_horizon_inr` | `E_cum(d0 + horizon_days)` (addition to the brief) |
+| `min_liquid_balance_inr`, `min_liquid_balance_date` | Lowest L trough in the horizon and its first date |
+| `min_unencumbered_balance_inr`, `binding_trough_date` | Lowest U trough in the horizon and its first date |
+| `binding_drivers[]` | Up to 5 of `{kind, source_id, account_id, title, date, amount_inr, is_overdue}`; `kind` is `SCHEDULED_EXPENSE`, `FUTURE_TRANSACTION`, `MANUAL_SETTLEMENT` or `EARMARK` (`account_id` null) |
+| `horizon_cliff` | `{triggered, lookahead_days, lookahead_start_date, lookahead_end_date, lookahead_min_unencumbered_inr, cliff_date, projected_unencumbered_after_sts_inr, cliff_safe_sts_inr}`; `cliff_date` is null unless triggered |
+| `account_summaries[]` | Per active account, by name: `{account_id, name, account_type, current_liquid_balance_inr, freshness_status, snapshot_age_days, missing_snapshot, anchor_snapshot_id, min_projected_liquid_balance_inr, min_balance_date, has_account_shortfall, ambiguous_same_day_txn_ids}` |
+| `warnings_summary` | The nine counts listed in FINANCIAL_RULES §7 |
+| `daily_curve[]` | `d0 .. d0 + horizon_days` (`horizon_days + 1` points) |
+| `lookahead_curve[]` | The 7 cliff-lookahead points after the horizon (up to day 372) |
+
+Each curve point: `{date, opening_liquid_inr, outflows_inr, inflows_inr,
+trough_liquid_inr, closing_liquid_inr, earmarked_cumulative_inr,
+trough_unencumbered_inr, closing_unencumbered_inr, same_day_collision}`.
+
+Another user's data never appears: a user with no accounts gets zero
+balances, empty lists and an all-zero curve.
+

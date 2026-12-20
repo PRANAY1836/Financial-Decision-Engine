@@ -13,6 +13,8 @@ import type {
   SavingsAllocation,
   SavingsGoal,
   SnapshotTransactionDecision,
+  StsCurvePoint,
+  StsResponse,
   Transaction,
   Transfer,
 } from '../lib/apiClient.ts';
@@ -332,4 +334,146 @@ export function importBatchSummary(overrides: Partial<ImportBatch> = {}): Import
   const detail: Partial<ImportBatchDetail> = importBatch(overrides);
   delete detail.rows;
   return detail as ImportBatch;
+}
+
+/** One curve point; trough and closing default to the opening (no flows). */
+export function stsPoint(date: string, liquid: string, overrides: Partial<StsCurvePoint> = {}) {
+  return {
+    date,
+    opening_liquid_inr: liquid,
+    outflows_inr: '0.00',
+    inflows_inr: '0.00',
+    trough_liquid_inr: liquid,
+    closing_liquid_inr: liquid,
+    earmarked_cumulative_inr: '0.00',
+    trough_unencumbered_inr: liquid,
+    closing_unencumbered_inr: liquid,
+    same_day_collision: false,
+    ...overrides,
+  } satisfies StsCurvePoint;
+}
+
+function isoDay(offset: number): string {
+  const day = new Date(Date.UTC(2026, 2, 15 + offset));
+  return day.toISOString().slice(0, 10);
+}
+
+/**
+ * d0 = 2026-03-15, horizon 7 days: 48,400 liquid; rent of 20,000 on 20 Mar and a
+ * 5,000 earmark from 16 Mar, so U bottoms out at 23,400 on 20 Mar.
+ */
+export function stsResponse(overrides: Partial<StsResponse> = {}): StsResponse {
+  const daily = Array.from({ length: 8 }, (_, offset) => {
+    const afterRent = offset >= 5;
+    const liquid = afterRent ? '28400.00' : '48400.00';
+    const earmarked = offset >= 1 ? '5000.00' : '0.00';
+    const unencumbered = afterRent ? '23400.00' : offset >= 1 ? '43400.00' : '48400.00';
+    return stsPoint(isoDay(offset), liquid, {
+      ...(offset === 5
+        ? { opening_liquid_inr: '48400.00', outflows_inr: '20000.00' }
+        : {}),
+      earmarked_cumulative_inr: earmarked,
+      trough_unencumbered_inr: unencumbered,
+      closing_unencumbered_inr: unencumbered,
+    });
+  });
+  const lookahead = Array.from({ length: 7 }, (_, index) =>
+    stsPoint(isoDay(8 + index), '28400.00', {
+      earmarked_cumulative_inr: '5000.00',
+      trough_unencumbered_inr: '23400.00',
+      closing_unencumbered_inr: '23400.00',
+    }),
+  );
+  return {
+    as_of: '2026-03-15T06:00:00Z',
+    d0: '2026-03-15',
+    timezone: 'Asia/Kolkata',
+    horizon_days: 7,
+    income_certainty: 'CONFIRMED_ONLY',
+    includes_estimated_income: false,
+    safety_buffer_inr: '1000.00',
+    safe_to_spend_inr: '22400.00',
+    current_liquid_balance_inr: '48400.00',
+    current_unencumbered_balance_inr: '48400.00',
+    total_earmarked_inr: '0.00',
+    earmarked_through_horizon_inr: '5000.00',
+    min_liquid_balance_inr: '28400.00',
+    min_liquid_balance_date: '2026-03-20',
+    min_unencumbered_balance_inr: '23400.00',
+    binding_trough_date: '2026-03-20',
+    binding_drivers: [
+      {
+        kind: 'SCHEDULED_EXPENSE',
+        source_id: 'occ-rent',
+        account_id: 'acc-1',
+        title: 'Rent',
+        date: '2026-03-20',
+        amount_inr: '20000.00',
+        is_overdue: false,
+      },
+      {
+        kind: 'EARMARK',
+        source_id: 'alloc-trip',
+        account_id: null,
+        title: 'Trip',
+        date: '2026-03-16',
+        amount_inr: '5000.00',
+        is_overdue: false,
+      },
+    ],
+    horizon_cliff: {
+      triggered: false,
+      lookahead_days: 7,
+      lookahead_start_date: '2026-03-23',
+      lookahead_end_date: '2026-03-29',
+      lookahead_min_unencumbered_inr: '23400.00',
+      cliff_date: null,
+      projected_unencumbered_after_sts_inr: '1000.00',
+      cliff_safe_sts_inr: '22400.00',
+    },
+    account_summaries: [
+      {
+        account_id: 'acc-1',
+        name: 'HDFC Savings',
+        account_type: 'BANK_SAVINGS',
+        current_liquid_balance_inr: '43800.00',
+        freshness_status: 'FRESH',
+        snapshot_age_days: 4,
+        missing_snapshot: false,
+        anchor_snapshot_id: 'snap-1',
+        min_projected_liquid_balance_inr: '23800.00',
+        min_balance_date: '2026-03-20',
+        has_account_shortfall: false,
+        ambiguous_same_day_txn_ids: [],
+      },
+      {
+        account_id: 'acc-2',
+        name: 'Cash',
+        account_type: 'CASH',
+        current_liquid_balance_inr: '4600.00',
+        freshness_status: 'MISSING',
+        snapshot_age_days: null,
+        missing_snapshot: true,
+        anchor_snapshot_id: null,
+        min_projected_liquid_balance_inr: '4600.00',
+        min_balance_date: '2026-03-15',
+        has_account_shortfall: false,
+        ambiguous_same_day_txn_ids: [],
+      },
+    ],
+    warnings_summary: {
+      missing_snapshot_count: 1,
+      stale_warning_count: 0,
+      stale_critical_count: 0,
+      overdue_expense_count: 0,
+      severely_overdue_expense_count: 0,
+      overdue_income_count: 0,
+      same_day_collision_count: 0,
+      ambiguous_same_day_txn_count: 0,
+      account_shortfall_count: 0,
+    },
+    daily_curve: daily,
+    lookahead_curve: lookahead,
+    ...overrides,
+  };
 }

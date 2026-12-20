@@ -24,15 +24,17 @@ ADR-0001 (boundaries)
 ADR-0005 (freshness)
     Age of the anchor: ``< 7 days`` FRESH, ``< 30 days`` WARNING, otherwise
     CRITICAL; no anchor at all is MISSING.
+
+The pure anchor and freshness rules moved to ``app.domain.snapshot_rules``
+in Milestone 7 (unchanged).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -48,12 +50,9 @@ from app.services.errors import not_found
 
 BoundaryMode = Literal["START_OF_DAY", "AS_OF_TIMESTAMP", "END_OF_DAY"]
 BalanceBasis = Literal["AVAILABLE", "LEDGER"]
-FreshnessStatus = Literal["FRESH", "WARNING", "CRITICAL", "MISSING"]
 
 CUTOFF_RANK: dict[str, int] = {"START_OF_DAY": 1, "AS_OF_TIMESTAMP": 2, "END_OF_DAY": 3}
 FUTURE_TOLERANCE = timedelta(seconds=5)
-WARNING_AGE = timedelta(days=7)
-CRITICAL_AGE = timedelta(days=30)
 ONE_MICROSECOND = timedelta(microseconds=1)
 
 SNAPSHOT_BOUNDARY_IN_FUTURE = "SNAPSHOT_BOUNDARY_IN_FUTURE"
@@ -144,51 +143,6 @@ def normalize_boundary(
 def ensure_not_in_future(effective_at: datetime, now: datetime) -> None:
     if effective_at > now + FUTURE_TOLERANCE:
         raise snapshot_boundary_in_future()
-
-
-@dataclass(frozen=True, slots=True)
-class Freshness:
-    status: FreshnessStatus
-    age_days: int | None
-
-
-def classify_freshness(effective_at: datetime | None, as_of: datetime) -> Freshness:
-    if effective_at is None:
-        return Freshness("MISSING", None)
-    age = max(as_of - effective_at, timedelta(0))
-    if age < WARNING_AGE:
-        status: FreshnessStatus = "FRESH"
-    elif age < CRITICAL_AGE:
-        status = "WARNING"
-    else:
-        status = "CRITICAL"
-    return Freshness(status, age.days)
-
-
-class AnchorCandidate(Protocol):
-    @property
-    def normalized_effective_at(self) -> datetime: ...
-    @property
-    def cutoff_rank(self) -> int: ...
-    @property
-    def created_at(self) -> datetime: ...
-    @property
-    def id(self) -> UUID: ...
-
-
-def anchor_sort_key(snapshot: AnchorCandidate) -> tuple[datetime, int, datetime, UUID]:
-    return (
-        snapshot.normalized_effective_at,
-        snapshot.cutoff_rank,
-        snapshot.created_at,
-        snapshot.id,
-    )
-
-
-def resolve_anchor[T: AnchorCandidate](candidates: Iterable[T], as_of: datetime) -> T | None:
-    """Pure-Python twin of the SQL anchor query (used by unit tests and docs)."""
-    eligible = [s for s in candidates if s.normalized_effective_at <= as_of]
-    return max(eligible, key=anchor_sort_key, default=None)
 
 
 @dataclass(frozen=True, slots=True)

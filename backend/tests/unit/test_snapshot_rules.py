@@ -10,13 +10,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.core.errors import AppError
-from app.services.snapshots import (
-    CUTOFF_RANK,
-    classify_freshness,
-    ensure_not_in_future,
-    normalize_boundary,
-    resolve_anchor,
-)
+from app.domain.snapshot_rules import classify_freshness, resolve_anchor
+from app.services.snapshots import CUTOFF_RANK, ensure_not_in_future, normalize_boundary
 
 KOLKATA = ZoneInfo("Asia/Kolkata")
 DAY = date(2026, 12, 10)

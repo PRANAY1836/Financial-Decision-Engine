@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-20 (Milestone 6 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-20 (Milestone 7 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -10,8 +10,9 @@ _Last updated: 2026-12-20 (Milestone 6 implemented and verified against PostgreS
 | M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `7c9d20a`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `700a1bd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M7–M12 | Not started |
+| M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `03fdf19`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M8–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -129,6 +130,151 @@ _Last updated: 2026-12-20 (Milestone 6 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 7: what exists
+
+- **No migration.** Head stays `0006_savings_goals_and_csv_import`; every
+  input table already existed.
+- **Pure engine** (no I/O, no clock, no AI, `Decimal` only; rules in
+  [FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-7-cash-flow-projection-safe-to-spend-and-the-horizon-cliff)):
+  - `backend/app/domain/cashflow.py`: per-account anchor and replay to `d0`
+    (snapshot boundaries, explicit decisions, ambiguous untimed same-day
+    transactions, pending asymmetry, manual settlements), `PENDING`
+    occurrences with unlimited overdue rollover and income certainty,
+    earmark curve `E_cum`, daily L and U curves with outflows before inflows
+    from `d0` to `d0 + min(horizon + 7, 372)`, same-day collisions,
+    per-account minimum and shortfall.
+  - `backend/app/domain/sts.py`: Safe-to-Spend, binding trough date and
+    drivers, the evidence-based Horizon Cliff, and the warnings summary.
+  - `backend/app/domain/snapshot_rules.py`: the anchor ordering and freshness
+    rules, moved unchanged out of `app.services.snapshots` so the pure engine
+    does not import the database layer (`services/accounts.py` and
+    `tests/unit/test_snapshot_rules.py` now import them from there).
+- **Backend:** `repositories/cashflow_inputs.py` (read-only loads, also
+  filtered on `user_id`; rows dated before an account's anchor are not
+  loaded unless a decision names them), `services/sts.py` (profile defaults,
+  service clock), `schemas/sts.py` and **`GET /api/v1/sts`** with
+  `CurrentUser` + `RlsSession` + `ActiveProfile`. See
+  [API_CONTRACTS.md](API_CONTRACTS.md#safe-to-spend-milestone-7).
+- **Frontend:**
+  - `recharts` **3.11.3** and its peer `react-is` **19.3.1** added, both
+    pinned exactly (`npm install --save-exact`; 37 packages added, "found 0
+    vulnerabilities").
+  - Typed `fetchSts` with shape guards for every field.
+  - **Overview** is the new first and default tab: hero Safe-to-Spend card
+    (buffer, L vs U now, earmarked, tightest day, binding drivers), horizon
+    presets 7d–365d and a Confirmed only / Include estimated toggle with a
+    caution badge, the Horizon Cliff banner, the dual-curve chart (Recharts
+    `ResponsiveContainer` + `LineChart`: L and U troughs as step lines, a
+    dashed safety-buffer `ReferenceLine`, the shaded 7-day lookahead, INR
+    tooltip) with a table view of every point, a "Things to check" list from
+    the warning counts, and the per-account health table (balance,
+    freshness badge, lowest projected balance and date, "Account shortfall"
+    badge).
+  - The chart was also rendered in a real browser (Vite dev server, fixture
+    data, a temporary preview page since deleted) and checked by eye.
+
+### Deviations and decisions (Milestone 7)
+
+1. **Horizon Cliff rule:** `triggered = lookahead_min_u < min_unencumbered AND
+   projected_u_after_sts < buffer`. With a healthy horizon this equals the
+   brief's direct rule; when the horizon already breaches the buffer
+   (STS = 0) it fires only for a deeper trough past the horizon. Both
+   branches are unit-tested; see FINANCIAL_RULES §6.
+2. **`cliff_date` is null when the cliff is not triggered**; the window's
+   minimum is still reported as `lookahead_min_unencumbered_inr`.
+3. **Response additions:** `earmarked_through_horizon_inr`,
+   `min_liquid_balance_date`, `horizon_cliff.lookahead_start_date` /
+   `lookahead_end_date` / `lookahead_min_unencumbered_inr`, and per account
+   `anchor_snapshot_id`, `snapshot_age_days`, `missing_snapshot`,
+   `ambiguous_same_day_txn_ids`.
+4. **`total_earmarked_inr` = earmarks dated on or before `d0`**, so
+   `current_unencumbered = current_liquid - total_earmarked`.
+5. **Transfers are neutral in the aggregate:** future-dated transfer legs
+   enter the aggregate curve as each day's net transfer effect; per account
+   they are ordinary flows; they are never binding drivers.
+6. **`overdue_income_count` counts every overdue `PENDING` income**, whatever
+   its certainty and the scenario.
+7. **`includes_estimated_income` follows the scenario** (`INCLUDE_ESTIMATED`),
+   even when no estimated income falls in the window.
+8. **Binding drivers:** at most 5, largest first; overdue expenses carry
+   `is_overdue` and the `d0` date they were rolled onto; earmarks keep their
+   allocation date.
+9. **Unknown query parameters are 422** (`extra="forbid"` on the query
+   model), like unknown body fields elsewhere.
+10. **A manual settlement dated after `d0`** (only possible after a profile
+    timezone change) is projected on `settled_date` instead of `d0`.
+11. **Reads are not one snapshot:** the six reads run in the request's
+    `READ COMMITTED` transaction, so a write committed between them can mix
+    states for one response; the next request is consistent. A
+    `REPEATABLE READ` transaction would need the RLS session to start
+    differently (open item 16).
+12. **Chart:** L and U are drawn as step lines (a day's trough holds until the
+    next day) in the validated categorical slots 1 (blue) and 2 (orange);
+    the buffer line is neutral grey; amounts are converted with `Number()`
+    only to place points, and every label shows the exact decimal string.
+
+### Milestone 7 verification (2026-12-20, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256` on every `pg_hba.conf` line) and newly generated passwords,
+using the PostgreSQL 16.16 binaries kept from Milestone 4 (no new download).
+`init-roles.sh` (unchanged) completed ("bootstrap complete"). Milestone 7 adds
+no migration, so the catalog checks of earlier milestones were not repeated.
+
+| Check | Result |
+|-------|--------|
+| Server version (startup log) | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004 → 0005 → 0006` (head unchanged: `0006_savings_goals_and_csv_import`); post-migration "verified (no lingering membership, no CREATE on app)" |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 146 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 146 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16, nothing else running) | **PASS**: **1023 passed** in 1846.74 s (953 before Milestone 7; 70 new: `test_cashflow_sts` 50, `test_m7_sts_api` 20) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` (nothing else running) | **PASS**: 201 tests in 25 files (177 in 23 before Milestone 7) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 999.11 kB, gzip 278.44 kB, over its 500 kB advisory limit; it was 548.67 kB before Recharts; not an error) |
+| Overview chart in a real browser | Checked by eye on the Vite dev server with fixture data (30-day horizon, triggered cliff, account shortfall); the temporary preview page was deleted afterwards |
+| Live API smoke over HTTP | **NOT RUN** for M7 (the 20 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff and the kept logs |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`: "server stopped"); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Runs that failed during verification (both were overlapping runs; the table
+above records the clean reruns):
+
+- The first full backend run overlapped the frontend gates: **1 failed, 1022
+  passed** in 1783.21 s.
+  `test_accounts_api.py::test_snapshot_within_the_tolerance_is_not_yet_the_anchor`
+  failed on its first line: `POST /accounts` returned **503
+  `DATABASE_UNAVAILABLE`** after 2,923 ms (the connect and pool timeouts are
+  3 s), before any snapshot or anchor code ran. It is not a regression from
+  the `snapshot_rules` extraction: the moved code is identical to `HEAD`
+  (only one docstring was shortened), and the test passed alone (1 passed in
+  5.79 s) and in the full run above.
+- The first frontend run overlapped the backend suite: `npm test` exited 1
+  with 16 "Failed to start forks worker … Timeout waiting for worker to
+  respond" errors. The 9 files that started passed (75 tests); 16 never
+  started. The run above is clean.
+- Even alone, the backend suite took 1846.74 s, against 406.77 s for 953
+  tests at Milestone 6. The new tests do not explain it (19 of the 20 API
+  tests took 79.82 s on their own); the cause was not investigated (open
+  item 19).
+
+Fixes made during implementation and verification:
+
+- `Result.tuples()` emits a SQLAlchemy deprecation warning, which the test
+  settings turn into an error (a 500 in the API test); the repository now
+  iterates the result directly.
+- `ZoneInfoNotFoundError` is a `KeyError`, so an unknown timezone escaped
+  `ProjectionParams` validation; it is now re-raised as `ValueError`.
+- Re-exporting the moved snapshot rules from `app.services.snapshots`
+  (`import x as x`) fails Ruff `PLC0414`; the two importers now import from
+  `app.domain.snapshot_rules`.
+- From the browser check: a negative amount in the cliff banner wrapped
+  between its minus sign and its digits (amounts are now unbreakable), the
+  curves are drawn as step lines, and the lookahead band is labelled.
+- `App.test.tsx` expected Accounts as the first tab; it now expects Overview
+  and serves `/sts`.
 
 ## Milestone 6: what exists
 
@@ -728,16 +874,16 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps and the M6 `0005` round trip) | NOT RUN (M4 and M5 are committed but no run is recorded; the M6 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M6 `0005` round trip and the M7 tests) | NOT RUN (M4–M6 are committed but no run is recorded; the M7 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–6 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–7 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
-budget, recurring-rule, occurrence, savings-goal, allocation and CSV-import
-checks listed above; those are not substitutes for the frozen `AT-*`
-definitions.
+budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import and
+Safe-to-Spend checks listed above; those are not substitutes for the frozen
+`AT-*` definitions.
 
 ## Open items
 
@@ -776,3 +922,16 @@ definitions.
     `DELETE` on them); rows reference transactions, so delete import rows
     before transactions.
 14. CSV uploads have no rate limit yet (planned with rate limiting, M12).
+15. Confirm the Milestone 7 rules in FINANCIAL_RULES.md and the choices
+    under "Deviations and decisions (Milestone 7)" against frozen v1.3,
+    especially the cliff rule (1), transfer netting (5) and the
+    remaining-day `d0` overlay of ADR-0002.
+16. Consider a `REPEATABLE READ` read-only transaction for `GET /sts` so its
+    reads share one snapshot (Milestone 7 deviation 11).
+17. `GET /sts` reads every non-voided transaction since each account's
+    anchor (all of them for an account without a snapshot); add paging or a
+    stored running balance if that grows large.
+18. The frontend main chunk is 999.11 kB after adding Recharts; consider
+    code-splitting (for example lazy-loading the chart) before release.
+19. Find out why the backend suite took about 1,850 s in Milestone 7 against
+    407 s in Milestone 6; the new tests account for under 100 s of it.

@@ -12,12 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.db.errors import is_unique_violation
+from app.domain.snapshot_rules import Freshness, classify_freshness
 from app.models.account import Account
 from app.models.balance_snapshot import BalanceSnapshot
 from app.repositories.accounts import AccountRepository
 from app.repositories.balance_snapshots import BalanceSnapshotRepository
 from app.services.errors import not_found
-from app.services.snapshots import Freshness, classify_freshness, utcnow
+from app.services.snapshots import utcnow
 
 ACCOUNT_NAME_INDEX = "ux_accounts_user_id_active_name"
 UPDATABLE_FIELDS = frozenset({"name", "account_type", "is_archived"})

@@ -1573,3 +1573,256 @@ export async function commitCsvImport(
   });
   return requireShape(body, isImportBatchDetail, 'Import');
 }
+
+// --- /api/v1/sts (Milestone 7: Safe-to-Spend, dual curves, horizon cliff) --------------
+
+/** Projected amounts are sums: signed and not bounded to NUMERIC(14,2). */
+const PROJECTED_INR_STRING = /^-?\d+\.\d{2}$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const STS_HORIZON_PRESETS = [7, 14, 30, 60, 90, 180, 365] as const;
+export const STS_DRIVER_KINDS = [
+  'SCHEDULED_EXPENSE',
+  'FUTURE_TRANSACTION',
+  'MANUAL_SETTLEMENT',
+  'EARMARK',
+] as const;
+export type StsDriverKind = (typeof STS_DRIVER_KINDS)[number];
+
+export interface StsCurvePoint {
+  date: string;
+  opening_liquid_inr: string;
+  outflows_inr: string;
+  inflows_inr: string;
+  trough_liquid_inr: string;
+  closing_liquid_inr: string;
+  earmarked_cumulative_inr: string;
+  trough_unencumbered_inr: string;
+  closing_unencumbered_inr: string;
+  same_day_collision: boolean;
+}
+
+export interface StsBindingDriver {
+  kind: StsDriverKind;
+  source_id: string;
+  account_id: string | null;
+  title: string;
+  date: string;
+  amount_inr: string;
+  is_overdue: boolean;
+}
+
+export interface StsHorizonCliff {
+  triggered: boolean;
+  lookahead_days: number;
+  lookahead_start_date: string;
+  lookahead_end_date: string;
+  lookahead_min_unencumbered_inr: string;
+  cliff_date: string | null;
+  projected_unencumbered_after_sts_inr: string;
+  cliff_safe_sts_inr: string;
+}
+
+export interface StsAccountSummary {
+  account_id: string;
+  name: string;
+  account_type: string;
+  current_liquid_balance_inr: string;
+  freshness_status: FreshnessStatus;
+  snapshot_age_days: number | null;
+  missing_snapshot: boolean;
+  anchor_snapshot_id: string | null;
+  min_projected_liquid_balance_inr: string;
+  min_balance_date: string;
+  has_account_shortfall: boolean;
+  ambiguous_same_day_txn_ids: string[];
+}
+
+export interface StsWarningsSummary {
+  missing_snapshot_count: number;
+  stale_warning_count: number;
+  stale_critical_count: number;
+  overdue_expense_count: number;
+  severely_overdue_expense_count: number;
+  overdue_income_count: number;
+  same_day_collision_count: number;
+  ambiguous_same_day_txn_count: number;
+  account_shortfall_count: number;
+}
+
+export interface StsResponse {
+  as_of: string;
+  d0: string;
+  timezone: string;
+  horizon_days: number;
+  income_certainty: IncomeCertainty;
+  includes_estimated_income: boolean;
+  safety_buffer_inr: string;
+  safe_to_spend_inr: string;
+  current_liquid_balance_inr: string;
+  current_unencumbered_balance_inr: string;
+  total_earmarked_inr: string;
+  earmarked_through_horizon_inr: string;
+  min_liquid_balance_inr: string;
+  min_liquid_balance_date: string;
+  min_unencumbered_balance_inr: string;
+  binding_trough_date: string;
+  binding_drivers: StsBindingDriver[];
+  horizon_cliff: StsHorizonCliff;
+  account_summaries: StsAccountSummary[];
+  warnings_summary: StsWarningsSummary;
+  daily_curve: StsCurvePoint[];
+  lookahead_curve: StsCurvePoint[];
+}
+
+export interface StsQuery {
+  horizonDays?: number;
+  incomeCertainty?: IncomeCertainty;
+  safetyBufferInr?: string;
+}
+
+const STS_WARNING_KEYS = [
+  'missing_snapshot_count',
+  'stale_warning_count',
+  'stale_critical_count',
+  'overdue_expense_count',
+  'severely_overdue_expense_count',
+  'overdue_income_count',
+  'same_day_collision_count',
+  'ambiguous_same_day_txn_count',
+  'account_shortfall_count',
+] as const;
+const FRESHNESS_STATUSES: readonly string[] = ['FRESH', 'WARNING', 'CRITICAL', 'MISSING'];
+
+function isProjectedInr(value: unknown): value is string {
+  return typeof value === 'string' && PROJECTED_INR_STRING.test(value);
+}
+
+function isIsoDate(value: unknown): value is string {
+  return typeof value === 'string' && ISO_DATE.test(value);
+}
+
+function isStsCurvePoint(value: unknown): value is StsCurvePoint {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isIsoDate(value.date) &&
+    isProjectedInr(value.opening_liquid_inr) &&
+    isProjectedInr(value.outflows_inr) &&
+    isProjectedInr(value.inflows_inr) &&
+    isProjectedInr(value.trough_liquid_inr) &&
+    isProjectedInr(value.closing_liquid_inr) &&
+    isProjectedInr(value.earmarked_cumulative_inr) &&
+    isProjectedInr(value.trough_unencumbered_inr) &&
+    isProjectedInr(value.closing_unencumbered_inr) &&
+    typeof value.same_day_collision === 'boolean'
+  );
+}
+
+function isStsBindingDriver(value: unknown): value is StsBindingDriver {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    (STS_DRIVER_KINDS as readonly unknown[]).includes(value.kind) &&
+    typeof value.source_id === 'string' &&
+    isNullableString(value.account_id) &&
+    typeof value.title === 'string' &&
+    isIsoDate(value.date) &&
+    isProjectedInr(value.amount_inr) &&
+    typeof value.is_overdue === 'boolean'
+  );
+}
+
+function isStsHorizonCliff(value: unknown): value is StsHorizonCliff {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.triggered === 'boolean' &&
+    isCount(value.lookahead_days) &&
+    isIsoDate(value.lookahead_start_date) &&
+    isIsoDate(value.lookahead_end_date) &&
+    isProjectedInr(value.lookahead_min_unencumbered_inr) &&
+    (value.cliff_date === null || isIsoDate(value.cliff_date)) &&
+    isProjectedInr(value.projected_unencumbered_after_sts_inr) &&
+    isProjectedInr(value.cliff_safe_sts_inr)
+  );
+}
+
+function isStsAccountSummary(value: unknown): value is StsAccountSummary {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.account_id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.account_type === 'string' &&
+    isProjectedInr(value.current_liquid_balance_inr) &&
+    FRESHNESS_STATUSES.includes(value.freshness_status as string) &&
+    (value.snapshot_age_days === null || isCount(value.snapshot_age_days)) &&
+    typeof value.missing_snapshot === 'boolean' &&
+    isNullableString(value.anchor_snapshot_id) &&
+    isProjectedInr(value.min_projected_liquid_balance_inr) &&
+    isIsoDate(value.min_balance_date) &&
+    typeof value.has_account_shortfall === 'boolean' &&
+    Array.isArray(value.ambiguous_same_day_txn_ids) &&
+    value.ambiguous_same_day_txn_ids.every((id) => typeof id === 'string')
+  );
+}
+
+function isStsWarningsSummary(value: unknown): value is StsWarningsSummary {
+  return isRecord(value) && STS_WARNING_KEYS.every((key) => isCount(value[key]));
+}
+
+function isStsResponse(value: unknown): value is StsResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.as_of === 'string' &&
+    value.as_of.endsWith('Z') &&
+    isIsoDate(value.d0) &&
+    typeof value.timezone === 'string' &&
+    isCount(value.horizon_days) &&
+    (value.income_certainty === 'CONFIRMED_ONLY' ||
+      value.income_certainty === 'INCLUDE_ESTIMATED') &&
+    typeof value.includes_estimated_income === 'boolean' &&
+    isProjectedInr(value.safety_buffer_inr) &&
+    isProjectedInr(value.safe_to_spend_inr) &&
+    isProjectedInr(value.current_liquid_balance_inr) &&
+    isProjectedInr(value.current_unencumbered_balance_inr) &&
+    isProjectedInr(value.total_earmarked_inr) &&
+    isProjectedInr(value.earmarked_through_horizon_inr) &&
+    isProjectedInr(value.min_liquid_balance_inr) &&
+    isIsoDate(value.min_liquid_balance_date) &&
+    isProjectedInr(value.min_unencumbered_balance_inr) &&
+    isIsoDate(value.binding_trough_date) &&
+    Array.isArray(value.binding_drivers) &&
+    value.binding_drivers.every(isStsBindingDriver) &&
+    isStsHorizonCliff(value.horizon_cliff) &&
+    Array.isArray(value.account_summaries) &&
+    value.account_summaries.every(isStsAccountSummary) &&
+    isStsWarningsSummary(value.warnings_summary) &&
+    Array.isArray(value.daily_curve) &&
+    value.daily_curve.length > 0 &&
+    value.daily_curve.every(isStsCurvePoint) &&
+    Array.isArray(value.lookahead_curve) &&
+    value.lookahead_curve.every(isStsCurvePoint)
+  );
+}
+
+export async function fetchSts(
+  accessToken: string,
+  query: StsQuery = {},
+  signal?: AbortSignal,
+): Promise<StsResponse> {
+  const path = withQuery('/sts', {
+    horizon_days: query.horizonDays,
+    income_certainty: query.incomeCertainty,
+    safety_buffer_inr: query.safetyBufferInr,
+  });
+  const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
+  return requireShape(body, isStsResponse, 'Safe-to-Spend');
+}

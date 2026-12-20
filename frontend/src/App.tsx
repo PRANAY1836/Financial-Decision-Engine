@@ -9,6 +9,7 @@ import { BudgetsPanel } from './components/BudgetsPanel.tsx';
 import { CategoriesPanel } from './components/CategoriesPanel.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
 import { ImportCsvPanel } from './components/ImportCsvPanel.tsx';
+import { OverviewPanel } from './components/OverviewPanel.tsx';
 import { ProfilePanel } from './components/ProfilePanel.tsx';
 import { RecurringPanel } from './components/RecurringPanel.tsx';
 import { SavingsPanel } from './components/SavingsPanel.tsx';
@@ -18,6 +19,7 @@ export const APP_NAME = 'Financial Decision Engine';
 export const APP_TAGLINE = 'Know before you spend';
 
 const TABS = [
+  { id: 'overview', label: 'Overview' },
   { id: 'accounts', label: 'Accounts & Balances' },
   { id: 'transactions', label: 'Transactions' },
   { id: 'budgets', label: 'Budgets' },
@@ -30,7 +32,7 @@ const TABS = [
 type TabId = (typeof TABS)[number]['id'];
 
 function SignedInWorkspace({ accessToken }: { accessToken: string }) {
-  const [tab, setTab] = useState<TabId>('accounts');
+  const [tab, setTab] = useState<TabId>('overview');
   return (
     <div>
       <div role="tablist" aria-label="Sections" className="mb-5 flex gap-1 border-b border-slate-200">
@@ -56,6 +58,7 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
         ))}
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+        {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
         {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
         {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
