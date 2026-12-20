@@ -59,6 +59,20 @@ class CategoryRepository:
             statement.execution_options(populate_existing=True)
         ).scalar_one_or_none()
 
+    def get_many(
+        self, user_id: UUID, category_ids: Sequence[UUID], *, lock: bool = False
+    ) -> list[Category]:
+        if not category_ids:
+            return []
+        statement = select(Category).where(
+            Category.user_id == user_id, Category.id.in_(list(category_ids))
+        )
+        if lock:
+            statement = statement.with_for_update(read=True)
+        return list(
+            self._session.execute(statement.execution_options(populate_existing=True)).scalars()
+        )
+
     def list_for_user(
         self, user_id: UUID, *, kind: str | None, include_archived: bool
     ) -> list[Category]:

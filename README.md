@@ -140,8 +140,8 @@ pull request:
   4. Runs Ruff, Ruff format and Mypy, then migrates to head through
      `infra/postgres/run-migrations.sh`.
   5. Runs Pytest against the real database.
-  6. Runs a downgrade/upgrade round trip through the same script (to `0004`, `0003`,
-     `0002`, `0001` and `base`), then checks that head is `0005` and that no
+  6. Runs a downgrade/upgrade round trip through the same script (to `0005`, `0004`,
+     `0003`, `0002`, `0001` and `base`), then checks that head is `0006` and that no
      `fde_integrity_validator` membership is left.
 - **frontend**: ESLint, `tsc --noEmit`, Vitest and `vite build`.
 

@@ -152,6 +152,7 @@ def test_response_timestamps_are_utc_z() -> None:
         status="POSTED",
         voided_at=None,
         void_reason=None,
+        import_batch_id=None,
         created_at=now.astimezone(UTC),
         updated_at=now,
     ).model_dump(mode="json")

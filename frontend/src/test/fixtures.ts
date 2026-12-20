@@ -3,10 +3,15 @@ import type {
   BalanceSnapshot,
   Budget,
   Category,
+  ImportBatch,
+  ImportBatchDetail,
+  ImportRow,
   MatchCandidate,
   Occurrence,
   RecurringRule,
   RecurringRuleWriteResult,
+  SavingsAllocation,
+  SavingsGoal,
   SnapshotTransactionDecision,
   Transaction,
   Transfer,
@@ -93,6 +98,7 @@ export function transaction(overrides: Partial<Transaction> = {}): Transaction {
     status: 'POSTED',
     voided_at: null,
     void_reason: null,
+    import_batch_id: null,
     created_at: '2026-12-10T09:00:00Z',
     updated_at: '2026-12-10T09:00:00Z',
     ...overrides,
@@ -217,4 +223,113 @@ export function matchCandidate(overrides: Partial<MatchCandidate> = {}): MatchCa
     amount_difference_inr: '0.00',
     ...overrides,
   };
+}
+
+export function savingsGoal(overrides: Partial<SavingsGoal> = {}): SavingsGoal {
+  return {
+    id: 'goal-1',
+    name: 'Emergency fund',
+    target_amount_inr: '100000.00',
+    target_date: '2027-03-31',
+    dedicated_account_id: 'acc-1',
+    is_archived: false,
+    note: null,
+    planned_total_inr: '15000.00',
+    completed_total_inr: '10000.00',
+    earmarked_total_inr: '25000.00',
+    progress_pct: '25.00',
+    created_at: '2026-12-01T09:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function allocation(overrides: Partial<SavingsAllocation> = {}): SavingsAllocation {
+  return {
+    id: 'alloc-1',
+    goal_id: 'goal-1',
+    source_account_id: 'acc-1',
+    allocation_mode: 'EARMARK',
+    allocation_date: '2026-12-20',
+    amount_inr: '10000.00',
+    status: 'PLANNED',
+    note: null,
+    created_at: '2026-12-01T09:00:00Z',
+    updated_at: '2026-12-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+export function importRow(overrides: Partial<ImportRow> = {}): ImportRow {
+  return {
+    id: 'row-1',
+    row_number: 1,
+    row_fingerprint: 'a'.repeat(64),
+    status: 'VALID',
+    parsed_txn_date: '2026-12-01',
+    parsed_txn_type: 'EXPENSE',
+    parsed_amount_inr: '1250.50',
+    parsed_merchant_or_title: 'UPI/Swiggy',
+    parsed_category_id: null,
+    error_message: null,
+    created_transaction_id: null,
+    ...overrides,
+  };
+}
+
+export function importBatch(overrides: Partial<ImportBatchDetail> = {}): ImportBatchDetail {
+  return {
+    id: 'batch-1',
+    account_id: 'acc-1',
+    filename: 'december.csv',
+    file_sha256: 'b'.repeat(64),
+    status: 'PREVIEWED',
+    total_rows: 4,
+    valid_rows: 2,
+    duplicate_rows: 1,
+    error_rows: 1,
+    imported_rows: 0,
+    committed_at: null,
+    created_at: '2026-12-15T06:00:00Z',
+    updated_at: '2026-12-15T06:00:00Z',
+    rows: [
+      importRow(),
+      importRow({
+        id: 'row-2',
+        row_number: 2,
+        row_fingerprint: 'c'.repeat(64),
+        parsed_txn_type: 'INCOME',
+        parsed_amount_inr: '125000.00',
+        parsed_merchant_or_title: 'NEFT Salary',
+      }),
+      importRow({
+        id: 'row-3',
+        row_number: 3,
+        row_fingerprint: 'd'.repeat(64),
+        status: 'DUPLICATE',
+        parsed_merchant_or_title: 'Chai',
+        parsed_amount_inr: '20.00',
+        error_message: 'Matches an existing transaction on this account.',
+      }),
+      importRow({
+        id: 'row-4',
+        row_number: 4,
+        row_fingerprint: 'e'.repeat(64),
+        status: 'ERROR',
+        parsed_txn_date: null,
+        parsed_txn_type: null,
+        parsed_amount_inr: null,
+        parsed_merchant_or_title: null,
+        error_message: "Date '31/02/2026' is not a real calendar date.",
+      }),
+    ],
+    ...overrides,
+  };
+}
+
+/** The list-endpoint shape of ``importBatch``: the same batch without its rows. */
+export function importBatchSummary(overrides: Partial<ImportBatch> = {}): ImportBatch {
+  const detail: Partial<ImportBatchDetail> = importBatch(overrides);
+  delete detail.rows;
+  return detail as ImportBatch;
 }

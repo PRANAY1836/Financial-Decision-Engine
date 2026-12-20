@@ -88,6 +88,31 @@ class TransactionRepository:
         statement = statement.order_by(*LIST_ORDER).limit(limit).offset(offset)
         return list(self._session.execute(statement).scalars())
 
+    def create_many(self, user_id: UUID, rows: Sequence[dict[str, Any]]) -> list[UUID]:
+        """Insert several transactions; ids come back in the order of ``rows``."""
+        if not rows:
+            return []
+        statement = insert(Transaction).returning(Transaction.id, sort_by_parameter_order=True)
+        result = self._session.execute(statement, [{"user_id": user_id, **row} for row in rows])
+        return list(result.scalars())
+
+    def non_voided_on_account(
+        self, user_id: UUID, account_id: UUID, *, from_date: date, to_date: date
+    ) -> list[Transaction]:
+        """Every non-voided transaction on the account in the date range, oldest write first."""
+        statement = (
+            select(Transaction)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.account_id == account_id,
+                Transaction.status != "VOIDED",
+                Transaction.txn_date >= from_date,
+                Transaction.txn_date <= to_date,
+            )
+            .order_by(Transaction.created_at, Transaction.id)
+        )
+        return list(self._session.execute(statement).scalars())
+
     def legs_for_transfers(self, user_id: UUID, transfer_ids: Sequence[UUID]) -> list[Transaction]:
         if not transfer_ids:
             return []

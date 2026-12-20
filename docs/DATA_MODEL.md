@@ -2,9 +2,9 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Current state (Milestone 5)
+## Current state (Milestone 6)
 
-- Schema `app`, owned by `fde_migrator`, holds eleven tables, all owned by
+- Schema `app`, owned by `fde_migrator`, holds fifteen tables, all owned by
   `fde_migrator`:
   - `app.alembic_version` (Alembic);
   - `app.user_profiles` (revision `0002_user_profiles_and_rls`);
@@ -13,13 +13,16 @@
   - `app.transfers`, `app.transactions` and `app.snapshot_transaction_decisions`
     (revision `0004_transactions_transfers_decisions`);
   - `app.budgets`, `app.recurring_rules` and `app.scheduled_occurrences`
-    (revision `0005_budgets_recurring_occurrences`).
+    (revision `0005_budgets_recurring_occurrences`);
+  - `app.savings_goals`, `app.planned_savings_allocations`,
+    `app.csv_import_batches` and `app.csv_import_rows` (revision
+    `0006_savings_goals_and_csv_import`), which also adds
+    `app.transactions.import_batch_id`.
 - Two functions: `app.trg_reject_future_snapshot_boundary()` (owned by
   `fde_migrator`, M3) and `app.trg_verify_transfer_balance()` (owned by
-  **`fde_integrity_validator`**, M4). Milestone 5 adds none.
+  **`fde_integrity_validator`**, M4). Milestones 5 and 6 add none.
 - Schema `public` holds no relations.
-- No import, savings-goal, allocation, alert, idempotency or deletion tables
-  exist yet (Milestone 6+).
+- No alert, idempotency-key or deletion-queue tables exist yet (Milestone 7+).
 - Revision `0003` widens `app.alembic_version.version_num` from Alembic's
   default `varchar(32)` to `varchar(64)`, because its id is 34 characters long.
   The widening is conditional (skipped when already wide) and is kept on
@@ -309,6 +312,7 @@ Index `ix_transfers_user_id_transfer_date (user_id, transfer_date DESC, created_
 | `status` | `varchar(20)` | `POSTED` (default), `PENDING` or `VOIDED`; transfer legs only `POSTED`/`VOIDED` |
 | `voided_at` | `timestamptz` | set exactly when `status = 'VOIDED'` |
 | `void_reason` | `varchar(200)` | only when voided |
+| `import_batch_id` | `uuid` | nullable (Milestone 6); `(user_id, import_batch_id) → csv_import_batches (user_id, id) ON DELETE SET NULL (import_batch_id)`; set only on transactions created by a CSV import commit |
 | `created_at`, `updated_at` | `timestamptz` | `now()` |
 
 - `ck_transactions_transfer_link`: transfer types need `transfer_id` and no
@@ -543,9 +547,161 @@ local date in the profile timezone:
   `settlement_note`;
 - overdue `PENDING` rows and settled or skipped rows are never touched.
 
+## Milestone 6 tables (revision `0006_savings_goals_and_csv_import`)
+
+The four tables follow the Milestone 3-5 pattern: owned by `fde_migrator`,
+`REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`, `ENABLE` + `FORCE ROW
+LEVEL SECURITY`, one `<table>_owner_isolation` policy (`AS PERMISSIVE FOR ALL
+TO fde_rls_user`, `USING` and `WITH CHECK` both the fail-closed
+`app.current_user_id` predicate), `UNIQUE (user_id, id)` and tenant-safe
+composite FKs. `fde_rls_user` gets **`SELECT, INSERT, UPDATE` on all four and
+never `DELETE`** ([ADR-0009](decisions/ADR-0009.md)): goals are archived,
+allocations skipped, and import batches and rows are kept as the audit trail
+of what was imported. No other role has any privilege on them. The revision
+creates no function or trigger and needs no role switch, but it runs only
+through `infra/postgres/run-migrations.sh`. Head has 16 RLS policies.
+
+Every nullable composite FK uses the PostgreSQL 15+ column-list action
+`ON DELETE SET NULL (<column>)`, so deleting a parent clears only that column
+and never the shared, NOT NULL `user_id`.
+
+### `app.savings_goals`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | PK; FK `user_id → user_profiles` |
+| `name` | `varchar(120)` | |
+| `target_amount_inr` | `numeric(14,2)` | `CHECK (target_amount_inr > 0)` |
+| `target_date` | `date` | nullable |
+| `dedicated_account_id` | `uuid` | nullable; composite FK → `accounts` **`ON DELETE SET NULL (dedicated_account_id)`** |
+| `is_archived` | `boolean` | default `false` |
+| `note` | `varchar(280)` | nullable |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+`ux_savings_goals_user_id_active_name` — `UNIQUE (user_id, lower(name))
+WHERE NOT is_archived`: active goal names are unique per user, ignoring case;
+an archived goal frees its name (the API maps the violation to
+`409 GOAL_NAME_CONFLICT`).
+
+### `app.planned_savings_allocations`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | as above |
+| `goal_id` | `uuid` | composite FK → `savings_goals` (no action: a goal with allocations cannot be deleted) |
+| `source_account_id` | `uuid` | nullable; composite FK → `accounts` **`ON DELETE SET NULL (source_account_id)`** |
+| `allocation_mode` | `varchar(20)` | default and only value `EARMARK` (CHECK) |
+| `allocation_date` | `date` | |
+| `amount_inr` | `numeric(14,2)` | `> 0` |
+| `status` | `varchar(20)` | `PLANNED` (default), `COMPLETED`, `SKIPPED` |
+| `note` | `varchar(280)` | nullable |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+Index `ix_planned_savings_allocations_user_id_allocation_date (user_id,
+allocation_date ASC, id ASC)`. An EARMARK allocation is a plan: it never moves
+money or creates a transaction. Goal totals are computed on read:
+`planned_total_inr` (PLANNED), `completed_total_inr` (COMPLETED),
+`earmarked_total_inr` (both) and `progress_pct = earmarked × 100 / target`,
+rounded half-up to two decimals and **not capped** at 100.
+
+### `app.csv_import_batches`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | as above |
+| `account_id` | `uuid` | composite FK → `accounts` |
+| `filename` | `varchar(255)` | as sent by the client |
+| `file_sha256` | `char(64)` | SHA-256 of the raw uploaded bytes |
+| `status` | `varchar(20)` | `PREVIEWED` (default), `COMMITTED`, `FAILED` (allowed by the CHECK, never written today) |
+| `total_rows`, `valid_rows`, `duplicate_rows`, `error_rows`, `imported_rows` | `integer` | default 0; each `>= 0` |
+| `committed_at` | `timestamptz` | set exactly when `status = 'COMMITTED'` (`ck_csv_import_batches_committed_at`) |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+### `app.csv_import_rows`
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | as above |
+| `batch_id` | `uuid` | composite FK → `csv_import_batches` (no action) |
+| `row_number` | `integer` | `>= 1`; the data-row position in the file (the header is not counted, blank lines are skipped); `UNIQUE (user_id, batch_id, row_number)` |
+| `row_fingerprint` | `char(64)` | see [CSV import](#csv-import-backendappdomaincsv_importpy) |
+| `status` | `varchar(20)` | `VALID`, `DUPLICATE`, `ERROR`, `IMPORTED`, `SKIPPED` |
+| `parsed_txn_date` | `date` | nullable |
+| `parsed_txn_type` | `varchar(20)` | nullable; `EXPENSE`, `INCOME` or `REFUND` |
+| `parsed_amount_inr` | `numeric(14,2)` | nullable; `> 0` when set |
+| `parsed_merchant_or_title` | `varchar(160)` | nullable |
+| `parsed_category_id` | `uuid` | nullable; composite FK → `categories` **`ON DELETE SET NULL (parsed_category_id)`** |
+| `error_message` | `varchar(280)` | nullable; the first problem found in an ERROR row, or the duplicate explanation |
+| `created_transaction_id` | `uuid` | nullable; composite FK → `transactions` **`ON DELETE SET NULL (created_transaction_id)`** |
+| `created_at` | `timestamptz` | `now()` |
+
+Index `ix_csv_import_rows_user_id_row_fingerprint (user_id,
+row_fingerprint)`.
+
+### Deviations from the brief's literal DDL (Milestone 6)
+
+1. **`ck_csv_import_batches_row_counts`**: `valid_rows + duplicate_rows +
+   error_rows = total_rows AND imported_rows <= valid_rows`. The counters can
+   never disagree with each other. Because PostgreSQL reports the first
+   failing CHECK in name order, a negative `total_rows` or `valid_rows` now
+   fails on this constraint first; a test pins every CHECK definition from the
+   catalog.
+2. **`ck_csv_import_rows_parsed_fields`**: an `ERROR` row must have an
+   `error_message`; every other row must have its date, type, amount and
+   title.
+3. **`ck_csv_import_rows_created_transaction`**: only an `IMPORTED` row may
+   point at a transaction.
+4. **Abbreviated FK names.** The full names would exceed PostgreSQL's 63-byte
+   identifier limit (it truncates silently), so two names abbreviate:
+   `fk_planned_savings_allocations_user_id_source_acct_id_accounts` (62 bytes)
+   and `fk_csv_import_rows_user_id_created_txn_id_transactions`. A test asserts
+   every M6 constraint and index name is at most 63 bytes.
+
+### CSV import (`backend/app/domain/csv_import.py`)
+
+The parser and deduplicator are pure: no I/O, no clock, no database, no
+floats (`Decimal` only).
+
+- **Limits:** at most 2 MiB (2,097,152 bytes) of raw body (`413
+  CSV_FILE_TOO_LARGE`) and 2,000 data rows (`422 CSV_TOO_MANY_ROWS`).
+- **Encoding:** UTF-8; a leading BOM is stripped; anything else is `422
+  CSV_INVALID_ENCODING`. Quoting errors are `422 CSV_MALFORMED`; a header
+  with no data rows is `422 CSV_NO_DATA_ROWS`.
+- **Header detection** (case, spaces, `_` and `-` ignored): date = `date`,
+  `txn date`, `transaction date`, `value date`; title = `merchant or title`,
+  `title`, `merchant`, `description`, `narration`, `particulars`; amount =
+  either one signed `amount` column (optional `type`/`direction` column with
+  `expense`/`debit`/`dr`, `income`/`credit`/`cr` or `refund`) **or** a
+  `debit`/`withdrawal` plus `credit`/`deposit` pair; optional `category`.
+  A header with neither style, or with both, is `422
+  CSV_HEADER_NOT_RECOGNIZED`.
+- **Amounts:** `₹`, `INR` or `Rs` before or after the number; Western
+  (`1,250,000.50`) or Indian (`12,50,000.50`) grouping; a leading `-` or
+  surrounding parentheses mean negative; at most 12 integer digits and 2
+  decimals. In signed mode a negative amount is a debit (`EXPENSE`) and a
+  positive one a credit (`INCOME`) unless the type column says otherwise; in
+  split mode a zero or blank cell counts as empty and exactly one side must
+  be filled.
+- **Dates:** `YYYY-MM-DD`, `DD/MM/YYYY` or `DD-MM-YYYY` (day first, ASCII
+  digits only), a real calendar date between 2000-01-01 and 2999-12-31.
+- **Rows** that fail to parse are kept as `ERROR` rows with the first problem
+  found; titles are whitespace-collapsed and truncated to 160 characters; a
+  category cell is matched case-insensitively against the user's active
+  categories of the right kind (no match → uncategorised).
+- **Fingerprint:** `SHA-256` over `account_id`, `txn_date`, `amount_inr`
+  (two decimals), `direction`, the normalized title (case-folded,
+  whitespace collapsed) and the row's **occurrence index** among identical
+  rows earlier in the same file, joined with `\x1f`. Two genuinely
+  identical rows in one statement therefore get different fingerprints.
+- **Duplicates:** existing non-voided transactions on the same account in
+  the file's date range are fingerprinted the same way (in `created_at, id`
+  order), and any VALID row whose fingerprint matches becomes `DUPLICATE`.
+  Commit repeats the check under lock, so a second batch previewed before the
+  first was committed cannot import the same rows twice. Voiding an imported
+  transaction makes its row importable again.
+
 ## Planned entities (later milestones)
 
-CSV imports, savings goals, planned allocations, alerts, idempotency keys,
-the deletion queue and others: *pending transcription from frozen v1.3*. All
-will live in schema `app` (`Base.metadata` is pinned to `schema="app"` with a
-fixed naming convention).
+Alerts, idempotency keys, the deletion queue and others: *pending
+transcription from frozen v1.3*. All will live in schema `app`
+(`Base.metadata` is pinned to `schema="app"` with a fixed naming convention).

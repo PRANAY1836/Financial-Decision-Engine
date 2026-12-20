@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-20 (Milestone 5 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-20 (Milestone 6 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -9,8 +9,9 @@ _Last updated: 2026-12-20 (Milestone 5 implemented and verified against PostgreS
 | M2: Authentication, ownership & PostgreSQL RLS | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: browser sign-in against a real Supabase project; GitHub Actions |
 | M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `7c9d20a`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M6–M12 | Not started |
+| M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `700a1bd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M7–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -128,6 +129,147 @@ _Last updated: 2026-12-20 (Milestone 5 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 6: what exists
+
+- **Migration `0006_savings_goals_and_csv_import`** (through
+  `run-migrations.sh`, like every revision):
+  - `app.savings_goals` (target, optional date and dedicated account,
+    archive flag; active names unique per user ignoring case).
+  - `app.planned_savings_allocations` (EARMARK only; PLANNED / COMPLETED /
+    SKIPPED).
+  - `app.csv_import_batches` (account, filename, SHA-256 of the file,
+    PREVIEWED / COMMITTED, row counters) and `app.csv_import_rows` (one row
+    per data row with its fingerprint, status, parsed fields, error message
+    and created transaction).
+  - `app.transactions.import_batch_id` (nullable, composite FK
+    `ON DELETE SET NULL (import_batch_id)`).
+  - Forced RLS with the fail-closed owner policy on all four tables;
+    `fde_rls_user` gets `SELECT, INSERT, UPDATE` and never `DELETE`.
+  - See [DATA_MODEL.md](DATA_MODEL.md).
+- **Milestone 5 open item 10 closed:** voiding a transaction that settles an
+  occurrence reopens the occurrence (`PENDING`, all six settlement columns
+  cleared) in the same RLS transaction
+  (`ScheduledOccurrenceRepository.reopen_matched_to`, called from
+  `TransactionService.void`).
+- **Pure domain module** `backend/app/domain/csv_import.py`: 2 MiB / 2,000-row
+  limits, strict UTF-8 (BOM stripped), header auto-detection (signed amount
+  with optional type column, or debit/credit columns), INR parsing (`₹`,
+  `INR`, `Rs`, Western and Indian grouping), day-first and ISO dates, the
+  SHA-256 row fingerprint with an in-file occurrence index, and duplicate
+  marking against existing non-voided transactions. `Decimal` only.
+- **Backend:**
+  - Models, repositories and services for goals (totals computed in SQL),
+    allocations, and CSV preview and commit (batch locked `FOR UPDATE`,
+    account `FOR NO KEY UPDATE`, categories `FOR SHARE`; duplicates
+    re-checked at commit; all transactions created in one batched insert).
+  - 11 routes under `/savings-goals`, `/savings-allocations` and
+    `/imports/csv`, all with `CurrentUser` + `RlsSession` + `ActiveProfile`.
+    The preview reads the raw `text/csv` body through a streaming 2 MiB cap.
+  - `TransactionResponse` gains `import_batch_id`.
+  - See [API_CONTRACTS.md](API_CONTRACTS.md).
+- **Frontend:**
+  - Typed client functions with shape guards for goals, allocations and
+    imports. `apiRequest` can send a raw body with its own content type (the
+    CSV file); `Transaction` gains `import_batch_id`.
+  - "Savings" tab: create, edit, archive/unarchive goals with a progress bar
+    and totals; "Show archived goals"; per-goal allocations list with a
+    status select (Planned / Completed / Skipped) and an add-allocation form;
+    archived goals are read-only.
+  - "Import CSV" tab: choose an account and a file (over 2 MB refused before
+    upload), preview with Valid / Duplicate / Error badges and a per-row
+    import checkbox, Commit Import, a confirmation with the imported count,
+    and a "Recent imports" list that reopens any batch.
+- **CI:** the round trip now starts with `0005` → head (Milestone 6 alone)
+  and asserts the head is `0006_savings_goals_and_csv_import`.
+
+### Deviations and decisions (Milestone 6)
+
+1. **Three hardening CHECKs** beyond the brief's DDL:
+   `ck_csv_import_batches_row_counts` (counters add up, imported ≤ valid),
+   `ck_csv_import_rows_parsed_fields` (ERROR rows have a message, other rows
+   all four parsed fields) and `ck_csv_import_rows_created_transaction` (only
+   IMPORTED rows point at a transaction).
+2. **Abbreviated FK names** to stay within 63 bytes:
+   `fk_planned_savings_allocations_user_id_source_acct_id_accounts` (62) and
+   `fk_csv_import_rows_user_id_created_txn_id_transactions`.
+3. **Raw `text/csv` preview body** with `account_id` and `filename` as query
+   parameters, instead of `multipart/form-data`: `python-multipart` is not a
+   dependency, and a raw body lets the server cap the upload while streaming.
+   Other media types are 415 `UNSUPPORTED_MEDIA_TYPE`.
+4. **`FAILED` is never written.** The status is allowed by the CHECK, but a
+   commit either succeeds completely or rolls back, so a batch stays
+   `PREVIEWED` after any refusal.
+5. **`progress_pct` = (PLANNED + COMPLETED) / target**, rounded half-up to
+   two decimals and **not capped** at 100; SKIPPED allocations count nowhere.
+   The UI bar is clamped to 100 %.
+6. **Duplicates are re-checked at commit**, so a second batch previewed
+   before the first was committed cannot import the same rows twice.
+   Voiding an imported transaction makes its row importable again.
+7. **A category archived after the preview is dropped** at commit (the
+   transaction is uncategorised) rather than failing the whole import.
+8. **An archived goal freezes its allocations** (409 `GOAL_ARCHIVED` on add
+   and on change); the list still works.
+9. **Parser choices not fixed by the brief:** `DR`/`CR` type aliases; `Rs`
+   besides `₹` and `INR`; parentheses mean negative; in debit/credit mode a
+   zero cell counts as empty; titles are whitespace-collapsed and truncated
+   to 160 characters; an ERROR row records only the first problem found;
+   `row_number` counts data rows (header excluded, blank lines skipped);
+   a cell after the last header column is an error; dates are ISO or
+   day-first (`DD/MM/YYYY`, `DD-MM-YYYY`) only.
+10. **Goal names are unique ignoring case** among active goals (index on
+    `lower(name)`), and archiving frees the name.
+11. **Additions to the brief's endpoint list:** `limit`/`offset` on
+    `GET /imports/csv`; `import_batch_id` in every transaction response.
+
+### Milestone 6 verification (2026-12-20, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256`) and newly generated passwords, using the PostgreSQL 16.16
+binaries kept from Milestone 4 (no new download). `init-roles.sh` (unchanged)
+completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| `SELECT version()` | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004 → 0005 → 0006`; post-migration "verified (no lingering membership, no CREATE on app)" |
+| `run-migrations.sh downgrade 0005…` / `upgrade head` / `current` | **PASS**: `0006 → 0005 → 0006`, `0006_savings_goals_and_csv_import (head)`; verified after each run (`exit=0` ×3) |
+| `run-migrations.sh downgrade base` / `upgrade head` | **PASS**: `0006 → … → base → … → 0006`, then `current` = head; verified after each run (`exit=0` ×3) |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 137 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 137 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16) | **PASS**: **953 passed** in 406.77 s (715 before Milestone 6; 238 new: `test_csv_import` 89, `test_m6_schemas` 68, `test_m6_schema_rls` 64, `test_m6_api` 17; `test_alembic` round trip extended with 0006 → 0005 → head) |
+| Catalog: tables | `savings_goals`, `planned_savings_allocations`, `csv_import_batches`, `csv_import_rows`: owner `fde_migrator`, `relrowsecurity = t`, `relforcerowsecurity = t` |
+| Catalog: policies | one `<table>_owner_isolation` each: `PERMISSIVE`, `{fde_rls_user}`, `ALL`, `USING` = `WITH CHECK` = the fail-closed predicate; 16 policies in `app` |
+| Catalog: privileges | `fde_rls_user`: `INSERT, SELECT, UPDATE` on all four (`DELETE = f`); no `PUBLIC`/`anon`/`authenticated` grants; no other grantee besides the owner |
+| Catalog: `transactions.import_batch_id` | `import_batch_id uuid`, nullable |
+| Catalog: FK actions | `confdeltype = n` with `confdelsetcols` `{dedicated_account_id}`, `{source_account_id}`, `{parsed_category_id}`, `{created_transaction_id}`, `{import_batch_id}`; the other 7 FKs `a` (no action) |
+| Catalog: CHECKs / indexes | 18 CHECKs including the three hardening ones; `ux_savings_goals_user_id_active_name` (`lower(name)`, `WHERE NOT is_archived`), allocation-date and fingerprint indexes; longest name 62 bytes |
+| Catalog: provisioning | `fde_migrator` validator memberships **0**; validator `CREATE` on `app` **f**; functions in `app` unchanged (2) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 177 tests in 23 files (149 before Milestone 6) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 548.67 kB, over its 500 kB advisory limit; not an error) |
+| Live API smoke over HTTP | **NOT RUN** for M6 (the 17 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff and the kept logs |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Fixes made during verification:
+
+- A 500-digit amount raised `decimal.InvalidOperation` in the parser; integer
+  digits are now bounded (at most 12) before `Decimal` is used.
+- The test for the 2 MiB cap first padded one field past the `csv` module's
+  field limit; it now pads with blank lines.
+- PostgreSQL reports the first failing CHECK in name order, so negative
+  `total_rows`/`valid_rows` fail on `ck_csv_import_batches_row_counts`; the
+  tests now expect that and also pin every CHECK definition.
+- `tests/unit/test_m4_schemas.py` builds a `TransactionResponse` and now
+  passes `import_batch_id=None` (the field is required in responses).
+- `test_alembic.py` expected head `0005`; updated for `0006` (16 policies,
+  `import_batch_id` present) with a new `0006 → 0005 → head` step.
+- An accidental `npx prettier --write src` (the project has no Prettier
+  configuration) restyled every frontend file; all tracked files were
+  restored from `HEAD` and only the Milestone 6 edits re-applied.
 
 ## Milestone 5: what exists
 
@@ -586,15 +728,16 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps and the M5 `0004` round trip) | NOT RUN (M4 is committed but no run is recorded; the M5 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps and the M6 `0005` round trip) | NOT RUN (M4 and M5 are committed but no run is recorded; the M6 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–5 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–6 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
-budget, recurring-rule and occurrence checks listed above; those are not
-substitutes for the frozen `AT-*` definitions.
+budget, recurring-rule, occurrence, savings-goal, allocation and CSV-import
+checks listed above; those are not substitutes for the frozen `AT-*`
+definitions.
 
 ## Open items
 
@@ -620,8 +763,16 @@ substitutes for the frozen `AT-*` definitions.
    "Deviations and decisions (Milestone 4)", especially items 1–5.
 9. Confirm against frozen v1.3 the Milestone 5 choices listed under
    "Deviations and decisions (Milestone 5)", especially items 3–8.
-10. Voiding a transaction that settles an occurrence leaves the occurrence
-    `SETTLED_WITH_TXN` pointing at a voided transaction. Decide (later
-    milestone) whether voiding should reopen the occurrence or be blocked.
+10. **Closed in Milestone 6:** voiding a transaction that settles an
+    occurrence now reopens the occurrence (`PENDING`, settlement columns
+    cleared) in the same transaction; proven by
+    `test_m6_api.py::test_voiding_a_matched_transaction_reopens_its_occurrence`.
 11. Milestone 11: the deletion pipeline must also remove recurring rules and
     scheduled occurrences (no application role has `DELETE` on them).
+12. Confirm against frozen v1.3 the Milestone 6 choices listed under
+    "Deviations and decisions (Milestone 6)", especially items 3–9.
+13. Milestone 11: the deletion pipeline must also remove savings goals,
+    allocations and CSV import batches and rows (no application role has
+    `DELETE` on them); rows reference transactions, so delete import rows
+    before transactions.
+14. CSV uploads have no rate limit yet (planned with rate limiting, M12).

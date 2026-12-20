@@ -66,17 +66,24 @@ export interface ApiRequestOptions {
   /** Supabase access token; sent as `Authorization: Bearer <token>`. */
   accessToken?: string;
   body?: unknown;
+  /** Sent as-is with its own Content-Type instead of a JSON body (CSV upload). */
+  rawBody?: { data: Blob | string; contentType: string };
   signal?: AbortSignal;
 }
 
 export async function apiRequest(path: string, options: ApiRequestOptions = {}): Promise<unknown> {
-  const { method = 'GET', accessToken, body, signal } = options;
+  const { method = 'GET', accessToken, body, rawBody, signal } = options;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  if (body !== undefined) {
+  let payload: BodyInit | undefined;
+  if (rawBody !== undefined) {
+    headers['Content-Type'] = rawBody.contentType;
+    payload = rawBody.data;
+  } else if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
   }
 
   let response: Response;
@@ -84,7 +91,7 @@ export async function apiRequest(path: string, options: ApiRequestOptions = {}):
     response = await fetch(`${getApiBaseUrl()}${API_V1_PREFIX}${path}`, {
       method,
       headers,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(payload !== undefined ? { body: payload } : {}),
       ...(signal ? { signal } : {}),
     });
   } catch (cause) {
@@ -529,6 +536,8 @@ export interface Transaction {
   status: TxnStatus;
   voided_at: string | null;
   void_reason: string | null;
+  /** The CSV import that created this transaction (Milestone 6), else null. */
+  import_batch_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -592,7 +601,8 @@ function isTransaction(value: unknown): value is Transaction {
     isNullableString(value.note) &&
     (TXN_STATUSES as readonly unknown[]).includes(value.status) &&
     isNullableString(value.voided_at) &&
-    isNullableString(value.void_reason)
+    isNullableString(value.void_reason) &&
+    isNullableString(value.import_batch_id)
   );
 }
 
@@ -1210,4 +1220,356 @@ export async function skipOccurrence(
     ...(note ? { body: { settlement_note: note } } : {}),
   });
   return requireShape(body, isOccurrence, 'Occurrence');
+}
+
+// --- /api/v1/savings-goals and /api/v1/savings-allocations (Milestone 6) ----------------
+
+export const GOAL_NAME_CONFLICT = 'GOAL_NAME_CONFLICT';
+export const GOAL_ARCHIVED = 'GOAL_ARCHIVED';
+export const ALLOCATION_STATUSES = ['PLANNED', 'COMPLETED', 'SKIPPED'] as const;
+export type AllocationStatus = (typeof ALLOCATION_STATUSES)[number];
+
+export interface SavingsGoal {
+  id: string;
+  name: string;
+  target_amount_inr: string;
+  target_date: string | null;
+  dedicated_account_id: string | null;
+  is_archived: boolean;
+  note: string | null;
+  /** Sum of PLANNED allocations. */
+  planned_total_inr: string;
+  /** Sum of COMPLETED allocations. */
+  completed_total_inr: string;
+  /** PLANNED + COMPLETED (SKIPPED counts nowhere). */
+  earmarked_total_inr: string;
+  /** earmarked / target × 100, two decimals, not capped at 100. */
+  progress_pct: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavingsGoalCreate {
+  name: string;
+  target_amount_inr: string;
+  target_date?: string;
+  dedicated_account_id?: string;
+  note?: string;
+}
+
+export interface SavingsGoalUpdate {
+  name?: string;
+  target_amount_inr?: string;
+  target_date?: string | null;
+  dedicated_account_id?: string | null;
+  is_archived?: boolean;
+  note?: string | null;
+}
+
+export interface SavingsAllocation {
+  id: string;
+  goal_id: string;
+  source_account_id: string | null;
+  allocation_mode: 'EARMARK';
+  allocation_date: string;
+  amount_inr: string;
+  status: AllocationStatus;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AllocationCreate {
+  allocation_date: string;
+  amount_inr: string;
+  source_account_id?: string;
+  note?: string;
+}
+
+export interface AllocationUpdate {
+  allocation_date?: string;
+  amount_inr?: string;
+  source_account_id?: string | null;
+  status?: AllocationStatus;
+  note?: string | null;
+}
+
+const NON_NEGATIVE_INR_STRING = /^\d{1,12}\.\d{2}$/;
+const isNonNegativeInr = (value: unknown): value is string =>
+  typeof value === 'string' && NON_NEGATIVE_INR_STRING.test(value);
+
+function isSavingsGoal(value: unknown): value is SavingsGoal {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    isPositiveInr(value.target_amount_inr) &&
+    isNullableString(value.target_date) &&
+    isNullableString(value.dedicated_account_id) &&
+    typeof value.is_archived === 'boolean' &&
+    isNullableString(value.note) &&
+    isNonNegativeInr(value.planned_total_inr) &&
+    isNonNegativeInr(value.completed_total_inr) &&
+    isNonNegativeInr(value.earmarked_total_inr) &&
+    typeof value.progress_pct === 'string' &&
+    PERCENT_STRING.test(value.progress_pct)
+  );
+}
+
+function isAllocation(value: unknown): value is SavingsAllocation {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.goal_id === 'string' &&
+    isNullableString(value.source_account_id) &&
+    value.allocation_mode === 'EARMARK' &&
+    typeof value.allocation_date === 'string' &&
+    isPositiveInr(value.amount_inr) &&
+    (ALLOCATION_STATUSES as readonly unknown[]).includes(value.status) &&
+    isNullableString(value.note)
+  );
+}
+
+const goalPath = (goalId: string) => `/savings-goals/${encodeURIComponent(goalId)}`;
+
+export async function listSavingsGoals(
+  accessToken: string,
+  options: { includeArchived?: boolean; signal?: AbortSignal } = {},
+): Promise<SavingsGoal[]> {
+  const path = withQuery('/savings-goals', {
+    include_archived: options.includeArchived ? true : undefined,
+  });
+  const body = await apiRequest(path, {
+    accessToken,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  return requireList(body, isSavingsGoal, 'Savings goals');
+}
+
+export async function createSavingsGoal(
+  accessToken: string,
+  goal: SavingsGoalCreate,
+): Promise<SavingsGoal> {
+  const body = await apiRequest('/savings-goals', {
+    method: 'POST',
+    accessToken,
+    body: goal,
+  });
+  return requireShape(body, isSavingsGoal, 'Savings goal');
+}
+
+export async function updateSavingsGoal(
+  accessToken: string,
+  goalId: string,
+  changes: SavingsGoalUpdate,
+): Promise<SavingsGoal> {
+  const body = await apiRequest(goalPath(goalId), {
+    method: 'PATCH',
+    accessToken,
+    body: changes,
+  });
+  return requireShape(body, isSavingsGoal, 'Savings goal');
+}
+
+/** Allocations of one goal, ordered by date (then id). */
+export async function listAllocations(
+  accessToken: string,
+  goalId: string,
+  signal?: AbortSignal,
+): Promise<SavingsAllocation[]> {
+  const body = await apiRequest(`${goalPath(goalId)}/allocations`, {
+    accessToken,
+    ...(signal ? { signal } : {}),
+  });
+  return requireList(body, isAllocation, 'Savings allocations');
+}
+
+/** Adds a PLANNED EARMARK allocation to an active goal. */
+export async function createAllocation(
+  accessToken: string,
+  goalId: string,
+  allocation: AllocationCreate,
+): Promise<SavingsAllocation> {
+  const body = await apiRequest(`${goalPath(goalId)}/allocations`, {
+    method: 'POST',
+    accessToken,
+    body: allocation,
+  });
+  return requireShape(body, isAllocation, 'Savings allocation');
+}
+
+export async function updateAllocation(
+  accessToken: string,
+  allocationId: string,
+  changes: AllocationUpdate,
+): Promise<SavingsAllocation> {
+  const body = await apiRequest(`/savings-allocations/${encodeURIComponent(allocationId)}`, {
+    method: 'PATCH',
+    accessToken,
+    body: changes,
+  });
+  return requireShape(body, isAllocation, 'Savings allocation');
+}
+
+// --- /api/v1/imports/csv (Milestone 6) ----------------------------------------------------
+
+/** The server refuses larger files with 413 CSV_FILE_TOO_LARGE. */
+export const MAX_CSV_BYTES = 2 * 1024 * 1024;
+export const CSV_FILE_TOO_LARGE = 'CSV_FILE_TOO_LARGE';
+export const CSV_TOO_MANY_ROWS = 'CSV_TOO_MANY_ROWS';
+export const CSV_INVALID_ENCODING = 'CSV_INVALID_ENCODING';
+export const CSV_MALFORMED = 'CSV_MALFORMED';
+export const CSV_HEADER_NOT_RECOGNIZED = 'CSV_HEADER_NOT_RECOGNIZED';
+export const CSV_NO_DATA_ROWS = 'CSV_NO_DATA_ROWS';
+export const IMPORT_BATCH_ALREADY_COMMITTED = 'IMPORT_BATCH_ALREADY_COMMITTED';
+export const IMPORT_ROW_NOT_IN_BATCH = 'IMPORT_ROW_NOT_IN_BATCH';
+export const NO_IMPORTABLE_ROWS = 'NO_IMPORTABLE_ROWS';
+
+export const IMPORT_BATCH_STATUSES = ['PREVIEWED', 'COMMITTED', 'FAILED'] as const;
+export type ImportBatchStatus = (typeof IMPORT_BATCH_STATUSES)[number];
+export const IMPORT_ROW_STATUSES = ['VALID', 'DUPLICATE', 'ERROR', 'IMPORTED', 'SKIPPED'] as const;
+export type ImportRowStatus = (typeof IMPORT_ROW_STATUSES)[number];
+
+export interface ImportBatch {
+  id: string;
+  account_id: string;
+  filename: string;
+  file_sha256: string;
+  status: ImportBatchStatus;
+  total_rows: number;
+  valid_rows: number;
+  duplicate_rows: number;
+  error_rows: number;
+  imported_rows: number;
+  committed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ImportRow {
+  id: string;
+  row_number: number;
+  row_fingerprint: string;
+  status: ImportRowStatus;
+  parsed_txn_date: string | null;
+  parsed_txn_type: StandaloneTxnType | null;
+  parsed_amount_inr: string | null;
+  parsed_merchant_or_title: string | null;
+  parsed_category_id: string | null;
+  error_message: string | null;
+  created_transaction_id: string | null;
+}
+
+export interface ImportBatchDetail extends ImportBatch {
+  rows: ImportRow[];
+}
+
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+
+function isImportBatch(value: unknown): value is ImportBatch {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.account_id === 'string' &&
+    typeof value.filename === 'string' &&
+    typeof value.file_sha256 === 'string' &&
+    (IMPORT_BATCH_STATUSES as readonly unknown[]).includes(value.status) &&
+    isCount(value.total_rows) &&
+    isCount(value.valid_rows) &&
+    isCount(value.duplicate_rows) &&
+    isCount(value.error_rows) &&
+    isCount(value.imported_rows) &&
+    isNullableString(value.committed_at)
+  );
+}
+
+function isImportRow(value: unknown): value is ImportRow {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    isCount(value.row_number) &&
+    typeof value.row_fingerprint === 'string' &&
+    (IMPORT_ROW_STATUSES as readonly unknown[]).includes(value.status) &&
+    isNullableString(value.parsed_txn_date) &&
+    (value.parsed_txn_type === null ||
+      (STANDALONE_TXN_TYPES as readonly unknown[]).includes(value.parsed_txn_type)) &&
+    isNullablePositiveInr(value.parsed_amount_inr) &&
+    isNullableString(value.parsed_merchant_or_title) &&
+    isNullableString(value.parsed_category_id) &&
+    isNullableString(value.error_message) &&
+    isNullableString(value.created_transaction_id)
+  );
+}
+
+function isImportBatchDetail(value: unknown): value is ImportBatchDetail {
+  return (
+    isImportBatch(value) &&
+    'rows' in value &&
+    Array.isArray(value.rows) &&
+    value.rows.every(isImportRow)
+  );
+}
+
+const importPath = (batchId: string) => `/imports/csv/${encodeURIComponent(batchId)}`;
+
+/** Step 1: upload the raw file; every row comes back as VALID, DUPLICATE or ERROR. */
+export async function previewCsvImport(
+  accessToken: string,
+  accountId: string,
+  file: Blob,
+  filename: string,
+): Promise<ImportBatchDetail> {
+  const path = withQuery('/imports/csv/preview', {
+    account_id: accountId,
+    filename,
+  });
+  const body = await apiRequest(path, {
+    method: 'POST',
+    accessToken,
+    rawBody: { data: file, contentType: 'text/csv' },
+  });
+  return requireShape(body, isImportBatchDetail, 'Import preview');
+}
+
+/** Imports, newest first (without their rows). */
+export async function listImportBatches(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<ImportBatch[]> {
+  const body = await apiRequest('/imports/csv', {
+    accessToken,
+    ...(signal ? { signal } : {}),
+  });
+  return requireList(body, isImportBatch, 'Imports');
+}
+
+export async function getImportBatch(
+  accessToken: string,
+  batchId: string,
+): Promise<ImportBatchDetail> {
+  const body = await apiRequest(importPath(batchId), { accessToken });
+  return requireShape(body, isImportBatchDetail, 'Import');
+}
+
+/** Step 2: every VALID row not in ``skipRowIds`` becomes a POSTED transaction, all or nothing. */
+export async function commitCsvImport(
+  accessToken: string,
+  batchId: string,
+  skipRowIds: string[] = [],
+): Promise<ImportBatchDetail> {
+  const body = await apiRequest(`${importPath(batchId)}/commit`, {
+    method: 'POST',
+    accessToken,
+    body: { skip_row_ids: skipRowIds },
+  });
+  return requireShape(body, isImportBatchDetail, 'Import');
 }

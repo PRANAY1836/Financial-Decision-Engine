@@ -7,9 +7,11 @@ from app.api.v1.endpoints import (
     budgets,
     categories,
     health,
+    imports,
     me,
     occurrences,
     recurring_rules,
+    savings,
     snapshot_decisions,
     transactions,
     transfers,
@@ -28,3 +30,6 @@ api_router.include_router(snapshot_decisions.router)
 api_router.include_router(budgets.router)
 api_router.include_router(recurring_rules.router)
 api_router.include_router(occurrences.router)
+api_router.include_router(savings.router)
+api_router.include_router(savings.allocations_router)
+api_router.include_router(imports.router)

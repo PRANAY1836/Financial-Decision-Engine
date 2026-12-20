@@ -110,7 +110,9 @@ describe('App authentication shell', () => {
               url.includes('/transactions') ||
               url.includes('/budgets') ||
               url.includes('/recurring-rules') ||
-              url.includes('/occurrences')
+              url.includes('/occurrences') ||
+              url.includes('/savings-goals') ||
+              url.includes('/imports/csv')
             ? jsonResponse(200, [])
             : jsonResponse(200, {
               user_id: TEST_SESSION.userId,
@@ -155,6 +157,28 @@ describe('App authentication shell', () => {
     expect(await screen.findByRole('heading', { name: 'Categories' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/categories?include_archived=true',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('opens the Savings and Import CSV tabs', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Savings' }));
+    expect(await screen.findByRole('heading', { name: 'Savings' })).toBeInTheDocument();
+    expect(await screen.findByText('No savings goals yet.')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/savings-goals',
+      expect.objectContaining({ method: 'GET' }),
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Import CSV' }));
+    expect(await screen.findByRole('heading', { name: 'Import CSV' })).toBeInTheDocument();
+    expect(await screen.findByText('No imports yet.')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/imports/csv',
       expect.objectContaining({ method: 'GET' }),
     );
   });

@@ -10,6 +10,10 @@
 * New transactions need an active account (404 / 409 ACCOUNT_ARCHIVED). The
   account and category rows are locked FOR SHARE so a concurrent archive cannot
   interleave with the checks.
+* Voiding a transaction that settled a scheduled occurrence reopens that
+  occurrence (``PENDING``, settlement columns cleared) in the same RLS
+  transaction, so a voided payment never counts as settled (Milestone 5 open
+  item 10).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from app.core.errors import AppError
 from app.models.transaction import DIRECTION_BY_TYPE, Transaction
 from app.repositories.accounts import AccountRepository
 from app.repositories.categories import CategoryRepository
+from app.repositories.scheduled_occurrences import ScheduledOccurrenceRepository
 from app.repositories.transactions import TransactionFilters, TransactionRepository
 from app.services.errors import not_found
 
@@ -103,6 +108,7 @@ class TransactionService:
         self._accounts = AccountRepository(session)
         self._categories = CategoryRepository(session)
         self._transactions = TransactionRepository(session)
+        self._occurrences = ScheduledOccurrenceRepository(session)
 
     def create(self, user_id: UUID, data: NewTransaction) -> Transaction:
         if data.txn_type not in CATEGORY_KIND_BY_TYPE:
@@ -165,6 +171,8 @@ class TransactionService:
             user_id, transaction_id, void_reason=void_reason
         )
         if voided is not None:
+            # Same RLS transaction: the void and the reopen commit or roll back together.
+            self._occurrences.reopen_matched_to(user_id, transaction_id)
             return voided
         existing = self._transactions.get(user_id, transaction_id)
         if existing is None:

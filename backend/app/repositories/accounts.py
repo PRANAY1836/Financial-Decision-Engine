@@ -36,6 +36,17 @@ class AccountRepository:
             statement.execution_options(populate_existing=True)
         ).scalar_one_or_none()
 
+    def get_for_import(self, user_id: UUID, account_id: UUID) -> Account | None:
+        """FOR NO KEY UPDATE: two CSV commits on one account run one after the other."""
+        statement = (
+            select(Account)
+            .where(Account.user_id == user_id, Account.id == account_id)
+            .with_for_update(key_share=True)
+        )
+        return self._session.execute(
+            statement.execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+
     def list_for_user(self, user_id: UUID, *, include_archived: bool) -> list[Account]:
         statement = select(Account).where(Account.user_id == user_id)
         if not include_archived:

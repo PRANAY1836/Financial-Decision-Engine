@@ -2,7 +2,7 @@
 
 > **Provenance:** Written in Milestone 1 from the frozen invariants quoted in the Milestone 1 task brief. The full Architecture v1.3 / v1.3.1 Addendum text was not in the repository. Sections marked *Pending transcription* must be filled from the frozen source, not invented.
 
-## Implemented in Milestones 1–5
+## Implemented in Milestones 1–6
 
 | Control | Where | Verified by |
 |---------|-------|-------------|
@@ -49,6 +49,13 @@
 | **M5:** `settlement_timezone` and the "not in the future" check use the **server's** profile timezone; the client cannot send a timezone (`extra="forbid"`) | `app/api/v1/schemas/recurring.py`, `app/services/occurrences.py` | `test_m5_api.py` (pinned clock), `test_m5_schemas.py` |
 | **M5:** IDOR and lockout: unknown, malformed or another user's budget, category, rule, occurrence or transaction ids give 404; all 14 Milestone 5 routes return 403 `ACCOUNT_DELETION_IN_PROGRESS` during deletion and write nothing | services, `parse_resource_id`, `ActiveProfile` | `test_m5_api.py` |
 | **M5:** The browser reaches budgets, rules and occurrences only through the FastAPI client; money stays decimal strings, shapes are validated | `frontend/src/lib/apiClient.ts` | `recurringApi.test.ts`, panel tests |
+| **M6:** `app.savings_goals`, `app.planned_savings_allocations`, `app.csv_import_batches`, `app.csv_import_rows`: owned by `fde_migrator`, RLS enabled and forced, one fail-closed owner policy each, `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`. `fde_rls_user` gets `SELECT, INSERT, UPDATE` on all four and **no `DELETE`** (goals archived, allocations skipped, imports kept as an audit trail). No other role has any privilege | `0006` | `test_m6_schema_rls.py` (catalog, policies, per-role privileges, isolation, `WITH CHECK`, rows cannot be moved to another user, `DELETE` denied on all four) |
+| **M6:** Tenant-safe composite FKs to profiles, accounts, goals, batches, categories and transactions, including `app.transactions.import_batch_id`. Nullable ones use `ON DELETE SET NULL (<column>)`, so `user_id` is never cleared. A row can never point at another user's account, goal, batch, category or transaction, even for the superuser | `0006` | `test_m6_schema_rls.py` cross-tenant FK tests (23503), `confdeltype`/`confdelsetcols` checks, set-null-on-delete tests |
+| **M6:** Upload hardening: the CSV preview takes the raw `text/csv` body (no multipart parser), refuses other media types (415), and caps the body at 2 MiB from `Content-Length` and while streaming (413) before parsing. It caps the file at 2,000 data rows and requires strict UTF-8. The parser is pure (`Decimal` only, ASCII digits, integer digits bounded before `Decimal` so huge numbers cannot raise), and cell values echoed in error messages are truncated to 40 characters | `app/api/v1/endpoints/imports.py`, `app/domain/csv_import.py` | `test_csv_import.py` (exact size and row caps, invalid UTF-8, malformed quoting, 500-digit amounts, Unicode digits), `test_m6_api.py` (413, 415, 422 codes, nothing stored on refusal) |
+| **M6:** Imports are atomic and idempotent under concurrency: commit locks the batch `FOR UPDATE`, the account `FOR NO KEY UPDATE` and the categories `FOR SHARE`. It re-checks duplicates against current transactions, creates all transactions or none, and refuses a second commit (409) | `app/services/csv_imports.py` | `test_m6_api.py` (double commit, re-upload duplicates, a stale second preview, refusals change nothing) |
+| **M6:** Voiding a transaction reopens the occurrence it settled in the **same RLS transaction** (M5 open item 10), so no occurrence is left settled by a voided transaction | `app/services/transactions.py`, `app/repositories/scheduled_occurrences.py` | `test_m6_api.py::test_voiding_a_matched_transaction_reopens_its_occurrence` (all six settlement columns read back as NULL via the admin connection) |
+| **M6:** IDOR and lockout: unknown, malformed or another user's goal, allocation, account, batch or row ids give 404 (`IMPORT_ROW_NOT_IN_BATCH` for a foreign skip id). All 11 Milestone 6 routes need a token (401) and return 403 `ACCOUNT_DELETION_IN_PROGRESS` during deletion, writing nothing. The preview checks the lockout before reading the body | services, `parse_resource_id`, `ActiveProfile` | `test_m6_api.py` |
+| **M6:** The browser reaches goals, allocations and imports only through the FastAPI client. The CSV file goes straight to `/imports/csv/preview` as the request body, never to Supabase. Files over 2 MB are refused before upload; money stays decimal strings; response shapes are validated | `frontend/src/lib/apiClient.ts`, `SavingsPanel.tsx`, `ImportCsvPanel.tsx` | `savingsImportsApi.test.ts`, panel tests |
 
 ## Test-only credential
 
@@ -60,8 +67,9 @@ password, because `pg_authid` is superuser-only. The application never reads it.
 
 Data deletion pipeline and the route that sets `deletion_requested_at`
 (Milestone 11; it must also remove accounts, categories, snapshots,
-transactions, transfers, decisions, recurring rules and scheduled
-occurrences, which no application role can delete today, and must run transfer deletions inside the owner's RLS context because
-the deferred validator fails closed without it); rate limiting; security headers at the hosting edge (M12).
+transactions, transfers, decisions, recurring rules, scheduled
+occurrences, savings goals, allocations and CSV import batches and rows,
+which no application role can delete today, and must run transfer deletions inside the owner's RLS context because
+the deferred validator fails closed without it); rate limiting (including on CSV uploads); security headers at the hosting edge (M12).
 Browser sign-in against a real Supabase project has not been exercised
 (no project credentials in this environment). *Privacy requirements pending transcription from frozen v1.3.*

@@ -143,6 +143,30 @@ class ScheduledOccurrenceRepository:
             self._session.execute(statement.execution_options(populate_existing=True)).scalars()
         )
 
+    def reopen_matched_to(self, user_id: UUID, transaction_id: UUID) -> list[ScheduledOccurrence]:
+        """Put the occurrence settled by ``transaction_id`` back to PENDING (ADR-0009 coupling)."""
+        statement = (
+            update(ScheduledOccurrence)
+            .where(
+                ScheduledOccurrence.user_id == user_id,
+                ScheduledOccurrence.matched_transaction_id == transaction_id,
+            )
+            .values(
+                status="PENDING",
+                matched_transaction_id=None,
+                settled_date=None,
+                settled_amount_inr=None,
+                settlement_timezone=None,
+                settled_at=None,
+                settlement_note=None,
+                updated_at=func.now(),
+            )
+            .returning(ScheduledOccurrence)
+        )
+        return list(
+            self._session.execute(statement.execution_options(populate_existing=True)).scalars()
+        )
+
     def is_transaction_matched(self, user_id: UUID, transaction_id: UUID) -> bool:
         statement = select(
             exists().where(

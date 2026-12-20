@@ -8,8 +8,10 @@ import { AuthPanel } from './components/AuthPanel.tsx';
 import { BudgetsPanel } from './components/BudgetsPanel.tsx';
 import { CategoriesPanel } from './components/CategoriesPanel.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
+import { ImportCsvPanel } from './components/ImportCsvPanel.tsx';
 import { ProfilePanel } from './components/ProfilePanel.tsx';
 import { RecurringPanel } from './components/RecurringPanel.tsx';
+import { SavingsPanel } from './components/SavingsPanel.tsx';
 import { TransactionsPanel } from './components/TransactionsPanel.tsx';
 
 export const APP_NAME = 'Financial Decision Engine';
@@ -20,6 +22,8 @@ const TABS = [
   { id: 'transactions', label: 'Transactions' },
   { id: 'budgets', label: 'Budgets' },
   { id: 'recurring', label: 'Recurring' },
+  { id: 'savings', label: 'Savings' },
+  { id: 'import', label: 'Import CSV' },
   { id: 'categories', label: 'Categories' },
   { id: 'profile', label: 'Profile' },
 ] as const;
@@ -56,6 +60,8 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
         {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
         {tab === 'recurring' ? <RecurringPanel accessToken={accessToken} /> : null}
+        {tab === 'savings' ? <SavingsPanel accessToken={accessToken} /> : null}
+        {tab === 'import' ? <ImportCsvPanel accessToken={accessToken} /> : null}
         {tab === 'categories' ? <CategoriesPanel accessToken={accessToken} /> : null}
         {tab === 'profile' ? <ProfilePanel accessToken={accessToken} /> : null}
       </div>

@@ -1,7 +1,8 @@
-"""ORM mapping for ``app.transactions`` (DDL lives in Alembic revision 0004).
+"""ORM mapping for ``app.transactions`` (DDL lives in Alembic revisions 0004 and 0006).
 
 Transactions are voided (``status = 'VOIDED'``), never deleted: the runtime
-role has SELECT, INSERT and UPDATE only.
+role has SELECT, INSERT and UPDATE only. ``import_batch_id`` (revision 0006)
+links a transaction created by a CSV import to its batch.
 """
 
 from __future__ import annotations
@@ -47,5 +48,6 @@ class Transaction(Base):
     status: Mapped[str] = mapped_column(String(20), server_default="POSTED")
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     void_reason: Mapped[str | None] = mapped_column(String(200))
+    import_batch_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

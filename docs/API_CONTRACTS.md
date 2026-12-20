@@ -262,11 +262,19 @@ Archived starters are not re-created.
   "status": "POSTED",
   "voided_at": null,
   "void_reason": null,
+  "import_batch_id": null,
   "created_at": "…Z",
   "updated_at": "…Z"
 }
 ```
 
+- `import_batch_id` (Milestone 6) is the CSV import batch that created the
+  transaction, or `null` for manual transactions and transfer legs.
+- Voiding a transaction that settles a scheduled occurrence (Milestone 6,
+  closes M5 open item 10) reopens that occurrence in the same database
+  transaction: it becomes `PENDING` with `matched_transaction_id`,
+  `settled_date`, `settled_amount_inr`, `settlement_timezone`, `settled_at`
+  and `settlement_note` all cleared. Manual settlements are not affected.
 - `amount_inr` is always **positive** (`> 0`, at most `999999999999.99`); the
   sign is carried by `direction`. The client never sends `direction`: the API
   derives it (`EXPENSE` → `DEBIT`; `INCOME`, `REFUND` → `CREDIT`; transfer legs
@@ -494,5 +502,167 @@ transaction id (descending as a string). The score is advisory: the user
 always picks the transaction.
 
 Every Milestone 5 route needs a Bearer token (401), runs inside the RLS
+transaction, returns 404 for unknown, malformed or another user's ids, and
+returns 403 `ACCOUNT_DELETION_IN_PROGRESS` while deletion is pending.
+
+## Savings goals (Milestone 6)
+
+```json
+{
+  "id": "…",
+  "name": "Emergency fund",
+  "target_amount_inr": "100000.00",
+  "target_date": "2027-03-31",
+  "dedicated_account_id": "…",
+  "is_archived": false,
+  "note": null,
+  "planned_total_inr": "15000.00",
+  "completed_total_inr": "10000.00",
+  "earmarked_total_inr": "25000.00",
+  "progress_pct": "25.00",
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+- Totals are computed in SQL with exact decimals: `planned_total_inr` sums
+  `PLANNED` allocations, `completed_total_inr` sums `COMPLETED` ones,
+  `earmarked_total_inr` is both (`SKIPPED` counts nowhere).
+- `progress_pct = earmarked_total_inr × 100 / target_amount_inr`, rounded
+  half-up to two decimals, as a decimal string. It is **not capped**: a goal
+  can be over-earmarked (`"116.67"`).
+- Active goal names are unique per user, ignoring case (database index);
+  archiving a goal frees its name. Goals are archived, never deleted.
+- A dedicated account must be one of the user's **active** accounts when it is
+  set or changed.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/savings-goals` | `{name (1–120, trimmed), target_amount_inr, target_date?, dedicated_account_id?, note? (≤ 280)}` | **201** goal | 404 (account unknown or another user's), 409 `ACCOUNT_ARCHIVED`, 409 `GOAL_NAME_CONFLICT`, 422 |
+| `GET /api/v1/savings-goals` | `?include_archived=false` | **200** list ordered by `is_archived`, then `lower(name)`, then id | 422 |
+| `GET /api/v1/savings-goals/{goal_id}` | | **200** goal | 404 |
+| `PATCH /api/v1/savings-goals/{goal_id}` | any of `name`, `target_amount_inr`, `target_date` (nullable), `dedicated_account_id` (nullable), `is_archived`, `note` (nullable); at least one; `name`, `target_amount_inr` and `is_archived` cannot be null | **200** goal | 404, 409 `ACCOUNT_ARCHIVED`, 409 `GOAL_NAME_CONFLICT` (rename or unarchive into an active name), 422 |
+
+## Savings allocations (Milestone 6)
+
+```json
+{
+  "id": "…",
+  "goal_id": "…",
+  "source_account_id": "…",
+  "allocation_mode": "EARMARK",
+  "allocation_date": "2026-12-20",
+  "amount_inr": "10000.00",
+  "status": "PLANNED",
+  "note": null,
+  "created_at": "…Z",
+  "updated_at": "…Z"
+}
+```
+
+- `EARMARK` is the only mode: an allocation is a plan and never moves money
+  or creates a transaction. New allocations are `PLANNED`; the status moves
+  freely between `PLANNED`, `COMPLETED` and `SKIPPED`. Nothing is deleted.
+- An **archived goal freezes its allocations**: adding one or changing one is
+  409 `GOAL_ARCHIVED`; listing still works.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/savings-goals/{goal_id}/allocations` | `{allocation_date, amount_inr, allocation_mode?: EARMARK, source_account_id?, note?}` | **201** allocation (`PLANNED`) | 404 (goal or account), 409 `GOAL_ARCHIVED`, 409 `ACCOUNT_ARCHIVED`, 422 (other modes, non-positive or float amount) |
+| `GET /api/v1/savings-goals/{goal_id}/allocations` | | **200** list ordered by `allocation_date, id` | 404 |
+| `PATCH /api/v1/savings-allocations/{allocation_id}` | any of `allocation_date`, `amount_inr`, `source_account_id` (nullable), `status: PLANNED\|COMPLETED\|SKIPPED`, `note` (nullable); at least one | **200** allocation | 404, 409 `GOAL_ARCHIVED`, 409 `ACCOUNT_ARCHIVED`, 422 |
+
+## CSV import (Milestone 6)
+
+Two steps: **preview** parses and stores every row without creating a
+transaction; **commit** turns the chosen `VALID` rows into `POSTED`
+transactions, all or nothing.
+
+### `POST /api/v1/imports/csv/preview?account_id=…&filename=…`
+
+- The request **body is the raw file** with `Content-Type: text/csv` (a
+  `charset` parameter is allowed). It is not `multipart/form-data`: the
+  backend has no multipart dependency. Any other media type is
+  **415 `UNSUPPORTED_MEDIA_TYPE`**.
+- `account_id` (one of the user's active accounts) and `filename` (1–255
+  characters after trimming) are query parameters.
+- A body over 2 MiB (2,097,152 bytes) is **413 `CSV_FILE_TOO_LARGE`**,
+  decided from `Content-Length` when present and while streaming otherwise,
+  before anything is parsed. Authentication and the deletion lockout are
+  checked first: a locked-out user gets 403 even for an oversized body.
+- The whole file is refused (422, nothing stored) for
+  `CSV_INVALID_ENCODING` (not UTF-8; a BOM is fine), `CSV_MALFORMED`,
+  `CSV_HEADER_NOT_RECOGNIZED`, `CSV_NO_DATA_ROWS` and `CSV_TOO_MANY_ROWS`
+  (over 2,000 data rows). Header aliases, amount and date formats and the
+  fingerprint are described in [DATA_MODEL.md](DATA_MODEL.md#csv-import-backendappdomaincsv_importpy).
+- Otherwise **201** with the batch and every row. Rows that fail to parse
+  are `ERROR` rows with an `error_message`; rows matching a non-voided
+  transaction already on the account are `DUPLICATE`.
+
+```json
+{
+  "id": "…",
+  "account_id": "…",
+  "filename": "march.csv",
+  "file_sha256": "…64 hex…",
+  "status": "PREVIEWED",
+  "total_rows": 5,
+  "valid_rows": 3,
+  "duplicate_rows": 1,
+  "error_rows": 1,
+  "imported_rows": 0,
+  "committed_at": null,
+  "created_at": "…Z",
+  "updated_at": "…Z",
+  "rows": [
+    {
+      "id": "…",
+      "row_number": 1,
+      "row_fingerprint": "…64 hex…",
+      "status": "VALID",
+      "parsed_txn_date": "2026-03-01",
+      "parsed_txn_type": "EXPENSE",
+      "parsed_amount_inr": "1250.50",
+      "parsed_merchant_or_title": "UPI/Swiggy",
+      "parsed_category_id": "…",
+      "error_message": null,
+      "created_transaction_id": null
+    }
+  ]
+}
+```
+
+`row_number` counts data rows (the header is not counted; blank lines are
+skipped).
+
+### `POST /api/v1/imports/csv/{batch_id}/commit`
+
+- Optional body `{skip_row_ids: [uuid, …]}` (at most 2,000; no body = skip
+  nothing). Every id must be a row of this batch (**422
+  `IMPORT_ROW_NOT_IN_BATCH`**).
+- Under row locks, the duplicate check is repeated against the account's
+  current non-voided transactions; a `VALID` row that now matches becomes
+  `DUPLICATE`. If no `VALID`, non-skipped row is left: **422
+  `NO_IMPORTABLE_ROWS`** and nothing changes.
+- Otherwise every remaining `VALID` row becomes a `POSTED` transaction with
+  `import_batch_id` set, and its row becomes `IMPORTED` with
+  `created_transaction_id`. Skipped rows become `SKIPPED`. A category that was
+  archived after the preview is dropped (the transaction is uncategorised).
+  The batch becomes `COMMITTED` with `committed_at` and refreshed counters.
+  **200** with the batch and its rows.
+- A second commit is **409 `IMPORT_BATCH_ALREADY_COMMITTED`**; an account
+  archived since the preview is **409 `ACCOUNT_ARCHIVED`**. Neither changes
+  anything.
+- `FAILED` is a valid status in the schema but is never written: a commit
+  either succeeds completely or rolls back.
+
+| Method & path | Body / query | Success | Errors |
+|---------------|--------------|---------|--------|
+| `POST /api/v1/imports/csv/preview` | raw `text/csv` body; `?account_id`, `?filename` | **201** batch with rows | 404 (account), 409 `ACCOUNT_ARCHIVED`, 413 `CSV_FILE_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_TYPE`, 422 (above, or bad query) |
+| `GET /api/v1/imports/csv` | `?limit=1..200` (default 50), `?offset≥0` | **200** batches without rows, newest first (`created_at DESC, id DESC`) | 422 |
+| `GET /api/v1/imports/csv/{batch_id}` | | **200** batch with rows (by `row_number`) | 404 |
+| `POST /api/v1/imports/csv/{batch_id}/commit` | optional `{skip_row_ids}` | **200** batch with rows | 404, 409 `IMPORT_BATCH_ALREADY_COMMITTED`, 409 `ACCOUNT_ARCHIVED`, 422 `IMPORT_ROW_NOT_IN_BATCH`, 422 `NO_IMPORTABLE_ROWS`, 422 |
+
+Every Milestone 6 route needs a Bearer token (401), runs inside the RLS
 transaction, returns 404 for unknown, malformed or another user's ids, and
 returns 403 `ACCOUNT_DELETION_IN_PROGRESS` while deletion is pending.

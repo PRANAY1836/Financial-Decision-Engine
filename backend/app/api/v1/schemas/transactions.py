@@ -110,5 +110,6 @@ class TransactionResponse(BaseModel):
     status: TxnStatus
     voided_at: UtcDateTime | None
     void_reason: str | None
+    import_batch_id: UUID | None
     created_at: UtcDateTime
     updated_at: UtcDateTime

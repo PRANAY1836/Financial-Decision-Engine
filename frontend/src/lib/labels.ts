@@ -1,10 +1,12 @@
 /** Human-readable labels for API enums. */
 import type {
   AccountType,
+  AllocationStatus,
   BalanceBasis,
   BoundaryMode,
   Cadence,
   Certainty,
+  ImportRowStatus,
   MatchBand,
   OccurrenceStatus,
   ScheduleType,
@@ -73,4 +75,18 @@ export const MATCH_BAND_LABELS: Record<MatchBand, string> = {
   HIGH: 'High confidence',
   MEDIUM: 'Medium confidence',
   LOW: 'Low confidence',
+};
+
+export const ALLOCATION_STATUS_LABELS: Record<AllocationStatus, string> = {
+  PLANNED: 'Planned',
+  COMPLETED: 'Completed',
+  SKIPPED: 'Skipped',
+};
+
+export const IMPORT_ROW_STATUS_LABELS: Record<ImportRowStatus, string> = {
+  VALID: 'Valid',
+  DUPLICATE: 'Duplicate',
+  ERROR: 'Error',
+  IMPORTED: 'Imported',
+  SKIPPED: 'Skipped',
 };
