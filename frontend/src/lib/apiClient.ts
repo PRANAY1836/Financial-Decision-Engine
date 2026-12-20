@@ -2264,3 +2264,200 @@ export async function archiveScenario(
   });
   return requireShape(body, isPurchaseScenario, 'Purchase scenario');
 }
+
+// --- /api/v1/alerts (Milestone 9: Financial Early Warning Alerts) ---------------------------
+
+export const ALERT_SEVERITIES = ['CRITICAL', 'WARNING', 'INFO'] as const;
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
+/** Every category, in the server's rank order. */
+export const ALERT_CATEGORIES = [
+  'SHORTFALL',
+  'BUFFER_BREACH',
+  'HORIZON_CLIFF',
+  'ACCOUNT_SHORTFALL',
+  'SAME_DAY_COLLISION',
+  'STALE_SNAPSHOT',
+  'OVERDUE_BILL',
+  'OVERDUE_INCOME',
+  'POTENTIAL_DOUBLE_COUNT',
+  'BUDGET_PACE',
+] as const;
+export type AlertCategory = (typeof ALERT_CATEGORIES)[number];
+export const EVIDENCE_KINDS = [
+  'INR',
+  'PERCENT',
+  'DATE',
+  'MONTH',
+  'INT',
+  'BOOL',
+  'TEXT',
+  'ID',
+] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+/**
+ * One fact behind an alert. `kind` says how to read `value`: INR and PERCENT are two-decimal
+ * strings, DATE is YYYY-MM-DD, MONTH is YYYY-MM, INT a number, BOOL a boolean, TEXT and ID
+ * strings. Any value may be null (for example the age of a snapshot that does not exist).
+ */
+export interface AlertEvidence {
+  key: string;
+  kind: EvidenceKind;
+  value: string | number | boolean | null;
+}
+
+export interface FinancialAlert {
+  alert_key: string;
+  category: AlertCategory;
+  severity: AlertSeverity;
+  title: string;
+  explanation: string;
+  action_hint: string;
+  relevant_date: string | null;
+  amount_inr: string | null;
+  evidence: AlertEvidence[];
+}
+
+export interface AlertsSummary {
+  total_count: number;
+  critical_count: number;
+  warning_count: number;
+  info_count: number;
+  by_category: Record<AlertCategory, number>;
+}
+
+/** `summary` counts every alert; the severity/category filters only narrow `alerts`. */
+export interface AlertsResponse {
+  as_of: string;
+  d0: string;
+  timezone: string;
+  horizon_days: number;
+  horizon_end_date: string;
+  income_certainty: IncomeCertainty;
+  includes_estimated_income: boolean;
+  safety_buffer_inr: string;
+  severity_filter: AlertSeverity | null;
+  category_filter: AlertCategory | null;
+  summary: AlertsSummary;
+  filtered_count: number;
+  alerts: FinancialAlert[];
+}
+
+export interface AlertsQuery {
+  horizonDays?: number;
+  incomeCertainty?: IncomeCertainty;
+  severity?: AlertSeverity;
+  category?: AlertCategory;
+}
+
+const MONTH_STRING = /^\d{4}-\d{2}$/;
+const UUID_STRING = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const isAlertSeverity = (value: unknown): value is AlertSeverity =>
+  (ALERT_SEVERITIES as readonly unknown[]).includes(value);
+
+const isAlertCategory = (value: unknown): value is AlertCategory =>
+  (ALERT_CATEGORIES as readonly unknown[]).includes(value);
+
+function isEvidenceValue(kind: EvidenceKind, value: unknown): boolean {
+  if (value === null) {
+    return true;
+  }
+  switch (kind) {
+    case 'INR':
+    case 'PERCENT':
+      return isProjectedInr(value);
+    case 'DATE':
+      return isIsoDate(value);
+    case 'MONTH':
+      return typeof value === 'string' && MONTH_STRING.test(value);
+    case 'INT':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'BOOL':
+      return typeof value === 'boolean';
+    case 'ID':
+      return typeof value === 'string' && UUID_STRING.test(value);
+    case 'TEXT':
+      return typeof value === 'string';
+  }
+}
+
+function isAlertEvidence(value: unknown): value is AlertEvidence {
+  if (!isRecord(value) || typeof value.key !== 'string') {
+    return false;
+  }
+  const kind = value.kind;
+  return (
+    (EVIDENCE_KINDS as readonly unknown[]).includes(kind) &&
+    isEvidenceValue(kind as EvidenceKind, value.value)
+  );
+}
+
+function isFinancialAlert(value: unknown): value is FinancialAlert {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.alert_key === 'string' &&
+    isAlertCategory(value.category) &&
+    isAlertSeverity(value.severity) &&
+    typeof value.title === 'string' &&
+    typeof value.explanation === 'string' &&
+    typeof value.action_hint === 'string' &&
+    (value.relevant_date === null || isIsoDate(value.relevant_date)) &&
+    (value.amount_inr === null || isProjectedInr(value.amount_inr)) &&
+    Array.isArray(value.evidence) &&
+    value.evidence.every(isAlertEvidence)
+  );
+}
+
+function isAlertsSummary(value: unknown): value is AlertsSummary {
+  if (!isRecord(value) || !isRecord(value.by_category)) {
+    return false;
+  }
+  const byCategory = value.by_category;
+  return (
+    isCount(value.total_count) &&
+    isCount(value.critical_count) &&
+    isCount(value.warning_count) &&
+    isCount(value.info_count) &&
+    ALERT_CATEGORIES.every((category) => isCount(byCategory[category]))
+  );
+}
+
+function isAlertsResponse(value: unknown): value is AlertsResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isUtcTimestamp(value.as_of) &&
+    isIsoDate(value.d0) &&
+    typeof value.timezone === 'string' &&
+    isCount(value.horizon_days) &&
+    isIsoDate(value.horizon_end_date) &&
+    isIncomeCertainty(value.income_certainty) &&
+    typeof value.includes_estimated_income === 'boolean' &&
+    isProjectedInr(value.safety_buffer_inr) &&
+    (value.severity_filter === null || isAlertSeverity(value.severity_filter)) &&
+    (value.category_filter === null || isAlertCategory(value.category_filter)) &&
+    isAlertsSummary(value.summary) &&
+    Array.isArray(value.alerts) &&
+    value.alerts.every(isFinancialAlert) &&
+    value.filtered_count === value.alerts.length
+  );
+}
+
+export async function fetchAlerts(
+  accessToken: string,
+  query: AlertsQuery = {},
+  signal?: AbortSignal,
+): Promise<AlertsResponse> {
+  const path = withQuery('/alerts', {
+    horizon_days: query.horizonDays,
+    income_certainty: query.incomeCertainty,
+    severity: query.severity,
+    category: query.category,
+  });
+  const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
+  return requireShape(body, isAlertsResponse, 'Alerts');
+}

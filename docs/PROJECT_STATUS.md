@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-20 (Milestone 8 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-21 (Milestone 9 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -12,8 +12,9 @@ _Last updated: 2026-12-20 (Milestone 8 implemented and verified against PostgreS
 | M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `700a1bd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `03fdf19`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration); committed as `e3cd283`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M9–M12 | Not started |
+| M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip); committed as `dba1ca2`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M10–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -131,6 +132,119 @@ _Last updated: 2026-12-20 (Milestone 8 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 9: what exists
+
+- **No migration.** Head stays `0007_purchase_scenarios` (15 of 18
+  application tables, 17 RLS policies). Alerts are **computed on every read
+  and never stored**: no alert table, no dismissals, no AI text, and reading
+  them writes nothing (row count and checksum of every application table
+  unchanged, proven by
+  `test_m9_alerts_api.py::test_reading_alerts_writes_nothing`).
+- **Pure engine** `backend/app/domain/alerts.py` (no I/O, no clock, no AI,
+  `Decimal` only; rules in
+  [FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-9-financial-early-warning-alerts)):
+  `evaluate_alerts(projection, sts, inputs, extra)` returns an `AlertsReport`
+  (summary counts and ordered alerts) from the Milestone 7 projection and
+  Safe-to-Spend. Ten categories: `SHORTFALL`, `BUFFER_BREACH`,
+  `HORIZON_CLIFF`, `ACCOUNT_SHORTFALL`, `SAME_DAY_COLLISION`,
+  `STALE_SNAPSHOT`, `OVERDUE_BILL`, `OVERDUE_INCOME`,
+  `POTENTIAL_DOUBLE_COUNT` (untimed same-day transactions, and pending
+  occurrences that a recorded transaction already matches with the
+  Milestone 5 scorer) and `BUDGET_PACE`. Every alert has a fixed-template
+  title, explanation and next step in the app, and typed evidence holding
+  every figure the text quotes.
+- **Backend:** `repositories/alert_inputs.py` (budgets of the month of `d0`
+  with category names; one ledger query for budget spend and the duplicate
+  check; the transactions already linked to an occurrence; the categories of
+  pending occurrences; all filtered on `user_id` inside RLS),
+  `services/alerts.py` (the baseline loaded exactly as for `GET /sts`, with
+  the profile's buffer), `schemas/alerts.py` and **`GET /api/v1/alerts`**
+  (`endpoints/alerts.py`, included in `router.py`) with `CurrentUser` +
+  `RlsSession` + `ActiveProfile`. See
+  [API_CONTRACTS.md](API_CONTRACTS.md#financial-early-warning-alerts-milestone-9).
+- **Frontend:**
+  - `fetchAlerts` with shape guards for every field, including each
+    evidence kind. No new npm package.
+  - **Alerts** tab, third after Overview and Simulator: horizon presets
+    7d–365d; Confirmed only / Include estimated with the estimated-income
+    caution; severity chips with the unfiltered counts; category chips for
+    the categories that have alerts; cards with a severity badge (icon,
+    word and colour), category, date, title, explanation, the evidence as
+    label/value pairs, the next step, and ids under "Reference ids"; an
+    empty state when there is nothing to flag and another when a filter
+    matches nothing.
+  - The tab was also rendered in a real browser (Vite dev server, a real
+    `GET /alerts` response captured from the throwaway PG 16.16 database,
+    a temporary preview page since deleted) at desktop and phone widths and
+    checked by eye.
+
+### Deviations and decisions (Milestone 9)
+
+1. **Budget spend:** the brief says "DEBIT"; the ledger has no such type, so
+   `BUDGET_PACE` uses the Milestone 5 rule (non-voided `EXPENSE` minus
+   non-voided `REFUND` in the category), counting only transactions dated on
+   or before `d0`. It can therefore be lower than the Budgets screen while a
+   future-dated expense exists (pinned by an integration test).
+2. **"Active monthly budgets"** are the budgets whose month is the month of
+   `d0` (budgets have no active flag).
+3. **Stale snapshots follow the Milestone 7 freshness bands** (ADR-0005):
+   7–29 days → WARNING, 30 days or more → CRITICAL; an account with no
+   snapshot → WARNING.
+4. **Overdue bills:** 1–30 days late → WARNING, more than 30 → CRITICAL (the
+   Milestone 7 "severely overdue" line). Occurrences on archived accounts are
+   ignored, as in the projection.
+5. **Budget thresholds** compare the percentage rounded half-up to two
+   decimals; "ahead of pace" compares `spent × days_in_month` with
+   `limit × day_of_month` exactly.
+6. **Likely duplicates** use the Milestone 5 scorer with its 31-day
+   candidate window, on the same account, among transactions not already
+   linked to an occurrence, and report only the best candidate at a score of
+   70 or more.
+7. **`SHORTFALL` and `BUFFER_BREACH` are mutually exclusive;** a shortfall's
+   evidence carries the unencumbered minimum and the buffer instead.
+8. **`amount_inr` is never negative:** it is the size of the problem, so a
+   larger problem sorts first within its severity and category.
+9. **The buffer always comes from the profile:** `safety_buffer_inr` is not
+   a parameter of `GET /alerts` and is refused with 422 like any unknown
+   parameter.
+10. **UI:** filters are sent to the server and the counts always come from
+    the unfiltered `summary`; category chips appear only for categories with
+    alerts (plus the selected one, so it can be cleared).
+
+### Milestone 9 verification (2026-12-21, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256` on every `pg_hba.conf` line) and newly generated passwords,
+using the PostgreSQL 16.16 binaries kept from Milestone 4 (no new download).
+`init-roles.sh` (unchanged) completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| Server version (startup log) | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → 0002 → 0003 → 0004 → 0005 → 0006 → 0007_purchase_scenarios`; post-migration "verified (no lingering membership, no CREATE on app)". Catalog: version `0007_purchase_scenarios`, 17 policies, 16 tables in `app` (no Milestone 9 migration) |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 164 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 164 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16, nothing else running) | **PASS**: **1282 passed** in 1521.84 s (1154 before Milestone 9; 128 new: `test_alerts` 95, `test_m9_alerts_api` 33) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` (nothing else running) | **PASS**: 319 tests in 32 files (268 in 29 before Milestone 9; 51 new: `alertsApi` 25, `alertsView` 18, `AlertsPanel` 7, `App` 1) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 1,043.85 kB, gzip 289.92 kB, over its 500 kB advisory limit; it was 1,030.52 kB at Milestone 8; not an error) |
+| Alerts tab in a real browser | Checked by eye on the Vite dev server with a real `GET /alerts` response (13 alerts in 8 categories: 5 CRITICAL, 7 WARNING, 1 INFO) at desktop width and at 375 px (no horizontal overflow; a category filter narrowed the list to 2 of 13 with the counts unchanged); no display fixes were needed; the temporary preview page was deleted afterwards |
+| Live API smoke over HTTP | **NOT RUN** for M9 (the 33 API tests drive the real app and PG 16.16 through TestClient) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials). Covered by component tests with a fake auth gateway |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff (with every untracked file) and the kept logs; the control check against the credentials file matched |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`: "server stopped"); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Fixes made during implementation and verification:
+
+- A ledger query used SQLAlchemy's `Result.tuples()`, deprecated in 2.1;
+  with warnings treated as errors the alerts route returned 500 in the
+  integration tests. It now uses `.all()`.
+- A unit-test fixture recorded its balance 13 days before `d0`, which added
+  an unintended stale-snapshot alert; it now records it on `d0`.
+- Two integration seeds reused an account name, which the active-name
+  unique index refuses; the accounts were renamed.
 
 ## Milestone 8: what exists
 
@@ -1021,15 +1135,15 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M8 `0006` round trip and the M7–M8 tests) | NOT RUN (no run is recorded here; M4–M7 are committed, M7 as `e3cd283`; the M8 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M8 `0006` round trip and the M7–M9 tests) | NOT RUN (no run is recorded here; M4–M8 are committed, M8 as `dba1ca2`; the M9 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–8 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–9 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
 budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import,
-Safe-to-Spend and purchase-simulator checks listed above; those are not
+Safe-to-Spend, purchase-simulator and alerts checks listed above; those are not
 substitutes for the frozen `AT-*` definitions.
 
 ## Open items
@@ -1078,20 +1192,28 @@ substitutes for the frozen `AT-*` definitions.
 17. `GET /sts` reads every non-voided transaction since each account's
     anchor (all of them for an account without a snapshot); add paging or a
     stored running balance if that grows large.
-18. The frontend main chunk is 1,030.52 kB after Milestone 8 (999.11 kB
-    after adding Recharts in Milestone 7); consider code-splitting (for
-    example lazy-loading the charts) before release.
+18. The frontend main chunk is 1,043.85 kB after Milestone 9 (1,030.52 kB
+    after Milestone 8, 999.11 kB after adding Recharts in Milestone 7);
+    consider code-splitting (for example lazy-loading the charts) before
+    release.
 19. Find out why the backend suite took about 1,850 s in Milestone 7 against
     407 s in Milestone 6; the new tests account for under 100 s of it. The
-    Milestone 8 run took 1,064.86 s for 1,154 tests, also with nothing else
-    running.
+    Milestone 8 run took 1,064.86 s for 1,154 tests and the Milestone 9 run
+    1,521.84 s for 1,282 tests, both with nothing else running.
 20. Confirm the Milestone 8 rules in FINANCIAL_RULES.md and the choices
     under "Deviations and decisions (Milestone 8)" against frozen v1.3 and
     ADR-0010, especially the delayed-purchase rule (8), the EMI overlay
     window (9) and the two schema deviations (1, 2).
 21. Milestone 11: the deletion pipeline must also remove purchase scenarios
     (no application role has `DELETE` on `app.purchase_scenarios`).
-22. The Overview chart (Milestone 7) still draws its "Lookahead" label inside
-    the top of the plot, where a line near the top of the range can run
-    through it; the Simulator chart now draws it above the plot. Make the
-    same change to the Overview chart.
+22. **Milestone 12:** the Overview chart (Milestone 7) still draws its
+    "Lookahead" label inside the top of the plot, where a line near the top
+    of the range can run through it; the Simulator chart now draws it above
+    the plot. Make the same change to the Overview chart.
+23. Confirm the Milestone 9 rules in FINANCIAL_RULES.md and the choices
+    under "Deviations and decisions (Milestone 9)" against frozen v1.3,
+    especially the budget-spend rule (1), the stale and overdue severities
+    (3, 4) and the duplicate threshold (6).
+24. `GET /alerts` reads the same inputs as `GET /sts` plus a ledger window,
+    so open items 16 (one read snapshot) and 17 (paging or a stored running
+    balance) apply to it as well.

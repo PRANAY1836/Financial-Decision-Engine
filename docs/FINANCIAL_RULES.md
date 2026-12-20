@@ -141,7 +141,8 @@ Both branches are unit-tested. When not triggered, `cliff_safe_sts` equals
 
 ### 7. Warnings summary
 
-Counts only (an alerts inbox with dismissals is Milestone 8+):
+Counts only (the explainable alerts of Milestone 9 are
+[below](#milestone-9-financial-early-warning-alerts)):
 `missing_snapshot_count`, `stale_warning_count` (`WARNING`),
 `stale_critical_count` (`CRITICAL`), `overdue_expense_count`,
 `severely_overdue_expense_count`, `overdue_income_count`,
@@ -280,3 +281,83 @@ impact. As in Milestone 7, numbers are converted only to place chart points;
 every label shows the exact decimal string, and the client's only money
 comparison (down payment below the price) is done on whole paise with
 `BigInt`.
+
+## Milestone 9: Financial Early Warning Alerts
+
+Code: `backend/app/domain/alerts.py`, on top of the Milestone 7 projection and
+Safe-to-Spend for the requested horizon and income certainty. Pure and
+deterministic: no I/O, no clock, no AI, no floats. Alerts are **computed on
+every read and never stored** (no alert table, no dismissals, no migration:
+head stays `0007_purchase_scenarios`), and reading them never writes a ledger
+row (proven by `test_m9_alerts_api.py::test_reading_alerts_writes_nothing`).
+Every title, explanation and next step is a fixed template filled with exact
+figures, and every figure in the text is also in the alert's typed
+`evidence`.
+
+### 1. Categories and severity
+
+| Rank | Category | Severity | Raised when |
+|------|----------|----------|-------------|
+| 1 | `SHORTFALL` | CRITICAL | Lowest liquid trough (L) in `d0 .. d0 + H` is below 0.00 |
+| 2 | `BUFFER_BREACH` | WARNING | Lowest L trough is at least 0.00 and lowest unencumbered trough (U) is below the safety buffer |
+| 3 | `HORIZON_CLIFF` | WARNING | The Milestone 7 cliff is triggered (ADR-0003) |
+| 4 | `ACCOUNT_SHORTFALL` | CRITICAL | Per active account: its projected minimum is below 0.00 (even when the aggregate stays positive) |
+| 5 | `SAME_DAY_COLLISION` | WARNING | Per horizon day flagged `same_day_collision` (lookahead days never) |
+| 6 | `STALE_SNAPSHOT` | WARNING / CRITICAL | Per active account: no anchor snapshot, or freshness `WARNING` (7–29 days) → WARNING; freshness `CRITICAL` (30 days or more) → CRITICAL. `FRESH` raises nothing |
+| 7 | `OVERDUE_BILL` | WARNING / CRITICAL | `PENDING` expense occurrence on an active account, 1–30 days past its date → WARNING; more than 30 → CRITICAL |
+| 8 | `OVERDUE_INCOME` | INFO | `PENDING` income occurrence on an active account past its date (never projected) |
+| 9 | `POTENTIAL_DOUBLE_COUNT` | WARNING | (a) an untimed transaction on the same day as an `AS_OF_TIMESTAMP` anchor, left out of the replay (ADR-0001); (b) a `PENDING` occurrence whose best unlinked transaction scores 70 or more |
+| 10 | `BUDGET_PACE` | CRITICAL / WARNING | See §3 |
+
+`SHORTFALL` and `BUFFER_BREACH` never both appear: a cash shortfall already
+breaches the buffer, so the `SHORTFALL` evidence carries the unencumbered
+minimum and the buffer instead of a second alert.
+
+`amount_inr` is never negative: it is the size of the problem (the shortfall
+below 0.00 or below the buffer, an account's shortfall, the expected amount of
+an overdue or duplicate occurrence, the ambiguous transaction's amount, a
+budget's spend), or `null` for `STALE_SNAPSHOT`.
+
+### 2. Potential double counts (b)
+
+Candidates are scored with the Milestone 5 scorer
+(`app.domain.reconciliation.rank_candidates`, ADR-0009): non-voided,
+non-transfer transactions of the occurrence's type on the **same account**,
+dated within **31 days** of the expected date (the window of the Milestone 5
+match candidates) and **not already linked** to a `SETTLED_WITH_TXN`
+occurrence. Only the best candidate is reported, and only at a score of 70 or
+more.
+
+### 3. Budget pace
+
+Budgets are those for the calendar month of `d0`. Spend follows the Milestone
+5 rule (non-voided `EXPENSE` minus non-voided `REFUND` in the category) but
+counts only transactions dated **on or before `d0`**, so a future-dated
+expense shows on the Budgets screen before it moves the pace.
+
+- `spent_pct = spent × 100 / limit` and
+  `projected_month_end = spent × days_in_month / day_of_month`, each rounded
+  half-up to two decimals.
+- **CRITICAL** when `spent >= limit`.
+- **WARNING** when `spent_pct >= 80.00`, or from day 5 of the month when
+  `spent_pct >= 50.00` and spending is ahead of pace
+  (`spent × days_in_month > limit × day_of_month`, compared exactly).
+- The 80.00 and 50.00 thresholds compare the rounded percentage.
+
+### 4. Order and keys
+
+Alerts are sorted by `(severity rank, category rank, relevant_date or
+date.max, -(amount_inr or 0), alert_key)`, so the order never depends on input
+order. `alert_key` is `"{category}:{scope}"`: `aggregate` for `SHORTFALL`,
+`BUFFER_BREACH` and `HORIZON_CLIFF`; the account, occurrence or budget id; the
+ISO date for a collision; `transaction:<id>` or `occurrence:<id>` for the two
+double-count cases. The summary counts every alert by severity and by category
+(all ten, in rank order) before any filter.
+
+### Display (Milestone 9)
+
+The Alerts tab shows the server's text and evidence as sent; the client does
+no financial arithmetic. Evidence values are formatted by kind (INR through
+`formatINR`, a percentage with `%`, dates and months as words, Yes/No);
+internal ids are kept under "Reference ids". Severity is shown with an icon
+and a word as well as a colour.

@@ -4,6 +4,7 @@ import { getDefaultAuthGateway, type AuthGateway } from './auth/gateway.ts';
 import { useState } from 'react';
 
 import { AccountsPanel } from './components/AccountsPanel.tsx';
+import { AlertsPanel } from './components/AlertsPanel.tsx';
 import { AuthPanel } from './components/AuthPanel.tsx';
 import { BudgetsPanel } from './components/BudgetsPanel.tsx';
 import { CategoriesPanel } from './components/CategoriesPanel.tsx';
@@ -22,6 +23,7 @@ export const APP_TAGLINE = 'Know before you spend';
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'simulator', label: 'Simulator' },
+  { id: 'alerts', label: 'Alerts' },
   { id: 'accounts', label: 'Accounts & Balances' },
   { id: 'transactions', label: 'Transactions' },
   { id: 'budgets', label: 'Budgets' },
@@ -62,6 +64,7 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
         {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
+        {tab === 'alerts' ? <AlertsPanel accessToken={accessToken} /> : null}
         {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
         {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}

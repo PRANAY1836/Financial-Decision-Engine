@@ -809,3 +809,55 @@ the terms object with every field, or `null`; timestamps UTC `...Z`).
 
 There is no `DELETE`: the API role has no `DELETE` privilege on
 `app.purchase_scenarios`.
+
+## Financial Early Warning Alerts (Milestone 9)
+
+### `GET /api/v1/alerts`
+
+Read-only and computed on every request (nothing is stored; there is no
+dismiss route). Needs a Bearer token (**401**), runs inside the RLS
+transaction, and returns **403 `ACCOUNT_DELETION_IN_PROGRESS`** while deletion
+is pending (checked before the query parameters). The rules are in
+[FINANCIAL_RULES.md](FINANCIAL_RULES.md#milestone-9-financial-early-warning-alerts).
+
+| Query parameter | Values | Default |
+|-----------------|--------|---------|
+| `horizon_days` | integer `1..365` | profile `default_horizon_days` |
+| `income_certainty` | `CONFIRMED_ONLY` or `INCLUDE_ESTIMATED` | profile `default_income_certainty` |
+| `severity` | `CRITICAL`, `WARNING` or `INFO` (exact case) | no filter |
+| `category` | one of the ten categories below | no filter |
+
+Out-of-range or malformed values (`horizon_days=0` or `366`, an unknown
+certainty, `severity=critical`, an unknown category) and **unknown
+parameters**, including `safety_buffer_inr` (the buffer always comes from the
+profile), are **422 `VALIDATION_ERROR`**.
+
+**200** response. Every amount is a two-decimal string (pattern
+`^-?\d+\.\d{2}$`); `as_of` is UTC (`...Z`); dates are `YYYY-MM-DD`.
+
+| Field | Meaning |
+|-------|---------|
+| `as_of`, `d0`, `timezone` | Service clock, its local date, the profile timezone |
+| `horizon_days`, `horizon_end_date` | The horizon used and its last day (`d0 + horizon_days`) |
+| `income_certainty`, `includes_estimated_income` | The certainty used; `true` in the `INCLUDE_ESTIMATED` scenario |
+| `safety_buffer_inr` | The profile's buffer |
+| `severity_filter`, `category_filter` | The filters applied, or `null` |
+| `summary` | `{total_count, critical_count, warning_count, info_count, by_category}` over **every** alert, before the filters; `by_category` holds all ten categories in rank order, zeros included |
+| `filtered_count` | Length of `alerts` |
+| `alerts[]` | The alerts that pass the filters, in the documented order |
+
+Alert object: `{alert_key, category, severity, title, explanation,
+action_hint, relevant_date, amount_inr, evidence}`. `category` is one of
+`SHORTFALL`, `BUFFER_BREACH`, `HORIZON_CLIFF`, `ACCOUNT_SHORTFALL`,
+`SAME_DAY_COLLISION`, `STALE_SNAPSHOT`, `OVERDUE_BILL`, `OVERDUE_INCOME`,
+`POTENTIAL_DOUBLE_COUNT`, `BUDGET_PACE`; `relevant_date` and `amount_inr`
+(never negative) may be `null`.
+
+Evidence item: `{key, kind, value}`. `kind` says how to read `value`: `INR`
+and `PERCENT` are two-decimal strings (`"-1250.00"`, `"82.50"`), `DATE` is
+`YYYY-MM-DD`, `MONTH` is `YYYY-MM`, `INT` a JSON integer, `BOOL` a JSON
+boolean, `TEXT` a string and `ID` a UUID string. Any value may be `null` (for
+example the age of a snapshot that does not exist).
+
+Another user's data never appears: each user sees only alerts computed from
+their own accounts, occurrences, budgets and transactions.

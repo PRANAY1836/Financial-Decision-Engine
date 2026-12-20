@@ -1,11 +1,15 @@
 import type {
   Account,
+  AlertCategory,
+  AlertsResponse,
+  AlertsSummary,
   BalanceSnapshot,
   Budget,
   Category,
   EmiEvaluation,
   EmiInstallment,
   EmiTerms,
+  FinancialAlert,
   ImportBatch,
   ImportBatchDetail,
   ImportRow,
@@ -692,6 +696,134 @@ export function simulationResponse(
       impact: cashNow,
     },
     emi: null,
+    ...overrides,
+  };
+}
+
+// --- Milestone 9: alerts ---------------------------------------------------------------------
+
+const ALERT_CATEGORY_ORDER: AlertCategory[] = [
+  'SHORTFALL',
+  'BUFFER_BREACH',
+  'HORIZON_CLIFF',
+  'ACCOUNT_SHORTFALL',
+  'SAME_DAY_COLLISION',
+  'STALE_SNAPSHOT',
+  'OVERDUE_BILL',
+  'OVERDUE_INCOME',
+  'POTENTIAL_DOUBLE_COUNT',
+  'BUDGET_PACE',
+];
+
+export const SHORTFALL_ALERT: FinancialAlert = {
+  alert_key: 'SHORTFALL:aggregate',
+  category: 'SHORTFALL',
+  severity: 'CRITICAL',
+  title: 'Cash shortfall projected',
+  explanation:
+    'Liquid cash across your active accounts is projected to fall to -₹4,900.00 on 17 Mar ' +
+    '2026, within the next 30 days. Unencumbered cash bottoms out at -₹4,900.00 against your ' +
+    '₹1,000.00 safety buffer.',
+  action_hint:
+    'Open the Overview tab to see the outflows that hold the balance down, and check that ' +
+    'each one is still due and that every account balance is current.',
+  relevant_date: '2026-03-17',
+  amount_inr: '4900.00',
+  evidence: [
+    { key: 'min_liquid_balance_inr', kind: 'INR', value: '-4900.00' },
+    { key: 'min_liquid_date', kind: 'DATE', value: '2026-03-17' },
+    { key: 'shortfall_inr', kind: 'INR', value: '4900.00' },
+    { key: 'min_unencumbered_balance_inr', kind: 'INR', value: '-4900.00' },
+    { key: 'binding_trough_date', kind: 'DATE', value: '2026-03-17' },
+    { key: 'safety_buffer_inr', kind: 'INR', value: '1000.00' },
+    { key: 'binding_driver_1_title', kind: 'TEXT', value: 'Insurance' },
+    { key: 'binding_driver_1_amount_inr', kind: 'INR', value: '25000.00' },
+  ],
+};
+
+export const BUDGET_ALERT: FinancialAlert = {
+  alert_key: 'BUDGET_PACE:7b0f3c2e-2c55-4f7c-9d61-3a1e5f0b9a10',
+  category: 'BUDGET_PACE',
+  severity: 'WARNING',
+  title: 'Travel spending ahead of pace',
+  explanation:
+    'You have spent ₹1,000.00 of your ₹2,000.00 Travel budget for March 2026 (50.00%) as of ' +
+    'day 15 of 31. At this pace the month would end at ₹2,066.67, above the limit.',
+  action_hint:
+    "Review this month's Travel transactions in the Transactions tab and the limit in the " +
+    'Budgets tab.',
+  relevant_date: null,
+  amount_inr: '1000.00',
+  evidence: [
+    { key: 'budget_id', kind: 'ID', value: '7b0f3c2e-2c55-4f7c-9d61-3a1e5f0b9a10' },
+    { key: 'category_id', kind: 'ID', value: '0c4a3b1d-8e2f-4a6b-9c7d-5e1f2a3b4c5d' },
+    { key: 'category_name', kind: 'TEXT', value: 'Travel' },
+    { key: 'month', kind: 'MONTH', value: '2026-03' },
+    { key: 'limit_inr', kind: 'INR', value: '2000.00' },
+    { key: 'spent_inr', kind: 'INR', value: '1000.00' },
+    { key: 'remaining_inr', kind: 'INR', value: '1000.00' },
+    { key: 'spent_pct', kind: 'PERCENT', value: '50.00' },
+    { key: 'projected_month_end_inr', kind: 'INR', value: '2066.67' },
+    { key: 'day_of_month', kind: 'INT', value: 15 },
+    { key: 'days_in_month', kind: 'INT', value: 31 },
+  ],
+};
+
+export const OVERDUE_INCOME_ALERT: FinancialAlert = {
+  alert_key: 'OVERDUE_INCOME:5d2e8f1a-3b4c-4d5e-8f6a-7b8c9d0e1f2a',
+  category: 'OVERDUE_INCOME',
+  severity: 'INFO',
+  title: 'Income not received: Freelance',
+  explanation:
+    'Freelance for ₹3,000.00 was expected on 5 Mar 2026 and is 10 days overdue. It is left ' +
+    'out of the projection until it is posted or settled.',
+  action_hint:
+    'If it arrived, match its transaction or mark it settled manually under Upcoming & ' +
+    'overdue in the Recurring tab; if it will not arrive, skip it.',
+  relevant_date: '2026-03-05',
+  amount_inr: '3000.00',
+  evidence: [
+    { key: 'occurrence_id', kind: 'ID', value: '5d2e8f1a-3b4c-4d5e-8f6a-7b8c9d0e1f2a' },
+    { key: 'account_id', kind: 'ID', value: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' },
+    { key: 'account_name', kind: 'TEXT', value: 'HDFC' },
+    { key: 'title', kind: 'TEXT', value: 'Freelance' },
+    { key: 'expected_date', kind: 'DATE', value: '2026-03-05' },
+    { key: 'expected_amount_inr', kind: 'INR', value: '3000.00' },
+    { key: 'days_overdue', kind: 'INT', value: 10 },
+  ],
+};
+
+/** Counts as the server makes them: every alert, every category in rank order. */
+export function alertsSummary(alerts: FinancialAlert[]): AlertsSummary {
+  const count = (severity: string) => alerts.filter((a) => a.severity === severity).length;
+  return {
+    total_count: alerts.length,
+    critical_count: count('CRITICAL'),
+    warning_count: count('WARNING'),
+    info_count: count('INFO'),
+    by_category: Object.fromEntries(
+      ALERT_CATEGORY_ORDER.map((c) => [c, alerts.filter((a) => a.category === c).length]),
+    ) as Record<AlertCategory, number>,
+  };
+}
+
+/** d0 = 2026-03-15, 30-day horizon: one critical, one warning and one info alert. */
+export function alertsResponse(overrides: Partial<AlertsResponse> = {}): AlertsResponse {
+  const alerts = [SHORTFALL_ALERT, BUDGET_ALERT, OVERDUE_INCOME_ALERT];
+  return {
+    as_of: '2026-03-15T06:00:00Z',
+    d0: '2026-03-15',
+    timezone: 'Asia/Kolkata',
+    horizon_days: 30,
+    horizon_end_date: '2026-04-14',
+    income_certainty: 'CONFIRMED_ONLY',
+    includes_estimated_income: false,
+    safety_buffer_inr: '1000.00',
+    severity_filter: null,
+    category_filter: null,
+    summary: alertsSummary(alerts),
+    filtered_count: alerts.length,
+    alerts,
     ...overrides,
   };
 }

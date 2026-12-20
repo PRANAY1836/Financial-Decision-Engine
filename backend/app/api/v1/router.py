@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     accounts,
+    alerts,
     budgets,
     categories,
     health,
@@ -37,3 +38,4 @@ api_router.include_router(savings.allocations_router)
 api_router.include_router(imports.router)
 api_router.include_router(sts.router)
 api_router.include_router(simulator.router)
+api_router.include_router(alerts.router)

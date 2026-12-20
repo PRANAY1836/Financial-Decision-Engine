@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App.tsx';
 import { fakeAuthGateway, TEST_SESSION } from './test/fakeAuthGateway.ts';
-import { stsResponse } from './test/fixtures.ts';
+import { alertsResponse, stsResponse } from './test/fixtures.ts';
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -108,6 +108,8 @@ describe('App authentication shell', () => {
             })
           : url.includes('/sts')
             ? jsonResponse(200, stsResponse())
+            : url.includes('/alerts')
+            ? jsonResponse(200, alertsResponse())
             : url.includes('/accounts') ||
               url.includes('/categories') ||
               url.includes('/transactions') ||
@@ -193,6 +195,29 @@ describe('App authentication shell', () => {
     expect(await screen.findByText('No saved scenarios yet.')).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/simulator/scenarios',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('opens Alerts third, after Overview and the Simulator', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.slice(0, 3).map((tab) => tab.textContent)).toEqual([
+      'Overview',
+      'Simulator',
+      'Alerts',
+    ]);
+    fireEvent.click(screen.getByRole('tab', { name: 'Alerts' }));
+    expect(screen.getByRole('tab', { name: 'Alerts' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Alerts' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: 'Cash shortfall projected' }),
+    ).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/alerts',
       expect.objectContaining({ method: 'GET' }),
     );
   });
