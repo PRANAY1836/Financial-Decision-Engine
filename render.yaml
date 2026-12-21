@@ -14,7 +14,7 @@ services:
     rootDir: backend
     numInstances: 1
     buildCommand: pip install uv && uv sync --frozen --no-dev
-    startCommand: uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers
+    startCommand: uv run --no-dev uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers
     healthCheckPath: /api/v1/health
     envVars:
       # Lets uvicorn trust Render's proxy headers (its default is 127.0.0.1 only),
