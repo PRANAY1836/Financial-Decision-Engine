@@ -13,8 +13,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Query, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.money import format_inr
 from app.api.v1.schemas.recurring import (
     MatchCandidateResponse,
@@ -30,6 +32,7 @@ from app.api.v1.schemas.recurring import (
 from app.api.v1.schemas.transactions import TransactionResponse
 from app.core.errors import AppError
 from app.repositories.scheduled_occurrences import OccurrenceFilters
+from app.services.audit import AuditService
 from app.services.clock import local_today
 from app.services.occurrences import ManualSettlement, NewOccurrence, OccurrenceService
 
@@ -182,12 +185,29 @@ def settle_with_transaction(
     body: SettleWithTransaction,
     user: CurrentUser,
     session: RlsSession,
-    profile: ActiveProfile,
-) -> OccurrenceResponse:
-    occurrence = OccurrenceService(session).settle_with_transaction(
-        user.user_id, parse_resource_id(occurrence_id, "Occurrence"), body.transaction_id
-    )
-    return OccurrenceResponse.build(occurrence, today=local_today(profile.timezone))
+    idem: Idempotency,
+) -> OccurrenceResponse | JSONResponse:
+    def action() -> OccurrenceResponse:
+        occurrence = OccurrenceService(session).settle_with_transaction(
+            user.user_id, parse_resource_id(occurrence_id, "Occurrence"), body.transaction_id
+        )
+        settled = OccurrenceResponse.build(occurrence, today=local_today(idem.profile.timezone))
+        AuditService(session).record(
+            user.user_id,
+            "occurrence.settled_with_txn",
+            settled.id,
+            {
+                "account_id": settled.account_id,
+                "transaction_id": settled.matched_transaction_id,
+                "expected_amount_inr": settled.expected_amount_inr,
+                "status_from": "PENDING",
+                "status_to": settled.status,
+            },
+            idempotency_key=idem.key,
+        )
+        return settled
+
+    return idem.respond(body, status.HTTP_200_OK, action)
 
 
 @router.post(
@@ -207,21 +227,40 @@ def settle_manual(
     body: SettleManual,
     user: CurrentUser,
     session: RlsSession,
-    profile: ActiveProfile,
-) -> OccurrenceResponse:
-    today = local_today(profile.timezone)
-    occurrence = OccurrenceService(session).settle_manual(
-        user.user_id,
-        parse_resource_id(occurrence_id, "Occurrence"),
-        ManualSettlement(
-            settled_date=body.settled_date,
-            settled_amount_inr=body.settled_amount_inr,
-            settlement_note=body.settlement_note,
-        ),
-        timezone=profile.timezone,
-        today=today,
-    )
-    return OccurrenceResponse.build(occurrence, today=today)
+    idem: Idempotency,
+) -> OccurrenceResponse | JSONResponse:
+    def action() -> OccurrenceResponse:
+        timezone = idem.profile.timezone
+        today = local_today(timezone)
+        occurrence = OccurrenceService(session).settle_manual(
+            user.user_id,
+            parse_resource_id(occurrence_id, "Occurrence"),
+            ManualSettlement(
+                settled_date=body.settled_date,
+                settled_amount_inr=body.settled_amount_inr,
+                settlement_note=body.settlement_note,
+            ),
+            timezone=timezone,
+            today=today,
+        )
+        settled = OccurrenceResponse.build(occurrence, today=today)
+        AuditService(session).record(
+            user.user_id,
+            "occurrence.settled_manual",
+            settled.id,
+            {
+                "account_id": settled.account_id,
+                "expected_amount_inr": settled.expected_amount_inr,
+                "settled_amount_inr": settled.settled_amount_inr,
+                "settled_date": settled.settled_date,
+                "status_from": "PENDING",
+                "status_to": settled.status,
+            },
+            idempotency_key=idem.key,
+        )
+        return settled
+
+    return idem.respond(body, status.HTTP_200_OK, action)
 
 
 @router.post(
@@ -241,4 +280,16 @@ def skip_occurrence(
         parse_resource_id(occurrence_id, "Occurrence"),
         note=body.settlement_note if body is not None else None,
     )
-    return OccurrenceResponse.build(occurrence, today=local_today(profile.timezone))
+    skipped = OccurrenceResponse.build(occurrence, today=local_today(profile.timezone))
+    AuditService(session).record(
+        user.user_id,
+        "occurrence.skipped",
+        skipped.id,
+        {
+            "account_id": skipped.account_id,
+            "expected_amount_inr": skipped.expected_amount_inr,
+            "status_from": "PENDING",
+            "status_to": skipped.status,
+        },
+    )
+    return skipped

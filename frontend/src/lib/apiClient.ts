@@ -69,13 +69,36 @@ export interface ApiRequestOptions {
   /** Sent as-is with its own Content-Type instead of a JSON body (CSV upload). */
   rawBody?: { data: Blob | string; contentType: string };
   signal?: AbortSignal;
+  /** Sent as `Idempotency-Key` (Milestone 10): a retry with the same key replays the result. */
+  idempotencyKey?: string;
+}
+
+export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
+export const IDEMPOTENCY_REPLAYED_HEADER = 'Idempotency-Replayed';
+export const INVALID_IDEMPOTENCY_KEY = 'INVALID_IDEMPOTENCY_KEY';
+export const IDEMPOTENCY_CONFLICT = 'IDEMPOTENCY_CONFLICT';
+export const IDEMPOTENCY_KEY_REUSED = 'IDEMPOTENCY_KEY_REUSED';
+export const IDEMPOTENCY_CLAIM_LOST = 'IDEMPOTENCY_CLAIM_LOST';
+
+/** Options for the high-value writes that carry an `Idempotency-Key`. */
+export interface WriteOptions {
+  /** Reuse a key to retry the same write safely; a fresh `crypto.randomUUID()` by default. */
+  idempotencyKey?: string;
+}
+
+/** The key a high-value write sends: the caller's, or a new random UUID. */
+export function idempotencyKeyFor(options: WriteOptions = {}): string {
+  return options.idempotencyKey ?? crypto.randomUUID();
 }
 
 export async function apiRequest(path: string, options: ApiRequestOptions = {}): Promise<unknown> {
-  const { method = 'GET', accessToken, body, rawBody, signal } = options;
+  const { method = 'GET', accessToken, body, rawBody, signal, idempotencyKey } = options;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
+  }
+  if (idempotencyKey !== undefined) {
+    headers[IDEMPOTENCY_KEY_HEADER] = idempotencyKey;
   }
   let payload: BodyInit | undefined;
   if (rawBody !== undefined) {
@@ -406,11 +429,13 @@ export async function recordSnapshot(
   accessToken: string,
   accountId: string,
   snapshot: SnapshotCreate,
+  options: WriteOptions = {},
 ): Promise<BalanceSnapshot> {
   const body = await apiRequest(`${accountPath(accountId)}/snapshots`, {
     method: 'POST',
     accessToken,
     body: snapshot,
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isSnapshot, 'Snapshot');
 }
@@ -640,11 +665,13 @@ export async function getTransaction(
 export async function createTransaction(
   accessToken: string,
   transaction: TransactionCreate,
+  options: WriteOptions = {},
 ): Promise<Transaction> {
   const body = await apiRequest('/transactions', {
     method: 'POST',
     accessToken,
     body: transaction,
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isTransaction, 'Transaction');
 }
@@ -667,11 +694,13 @@ export async function voidTransaction(
   accessToken: string,
   transactionId: string,
   voidReason?: string,
+  options: WriteOptions = {},
 ): Promise<Transaction> {
   const body = await apiRequest(`${transactionPath(transactionId)}/void`, {
     method: 'POST',
     accessToken,
     ...(voidReason ? { body: { void_reason: voidReason } } : {}),
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isTransaction, 'Transaction');
 }
@@ -744,8 +773,14 @@ export async function listTransfers(
 export async function createTransfer(
   accessToken: string,
   transfer: TransferCreate,
+  options: WriteOptions = {},
 ): Promise<Transfer> {
-  const body = await apiRequest('/transfers', { method: 'POST', accessToken, body: transfer });
+  const body = await apiRequest('/transfers', {
+    method: 'POST',
+    accessToken,
+    body: transfer,
+    idempotencyKey: idempotencyKeyFor(options),
+  });
   return requireShape(body, isTransfer, 'Transfer');
 }
 
@@ -754,11 +789,13 @@ export async function voidTransfer(
   accessToken: string,
   transferId: string,
   voidReason?: string,
+  options: WriteOptions = {},
 ): Promise<Transfer> {
   const body = await apiRequest(`/transfers/${encodeURIComponent(transferId)}/void`, {
     method: 'POST',
     accessToken,
     ...(voidReason ? { body: { void_reason: voidReason } } : {}),
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isTransfer, 'Transfer');
 }
@@ -1186,11 +1223,13 @@ export async function settleWithTransaction(
   accessToken: string,
   occurrenceId: string,
   transactionId: string,
+  options: WriteOptions = {},
 ): Promise<Occurrence> {
   const body = await apiRequest(`${occurrencePath(occurrenceId)}/settle-with-transaction`, {
     method: 'POST',
     accessToken,
     body: { transaction_id: transactionId },
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isOccurrence, 'Occurrence');
 }
@@ -1200,11 +1239,13 @@ export async function settleManually(
   accessToken: string,
   occurrenceId: string,
   settlement: ManualSettlement,
+  options: WriteOptions = {},
 ): Promise<Occurrence> {
   const body = await apiRequest(`${occurrencePath(occurrenceId)}/settle-manual`, {
     method: 'POST',
     accessToken,
     body: settlement,
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isOccurrence, 'Occurrence');
 }
@@ -1565,11 +1606,13 @@ export async function commitCsvImport(
   accessToken: string,
   batchId: string,
   skipRowIds: string[] = [],
+  options: WriteOptions = {},
 ): Promise<ImportBatchDetail> {
   const body = await apiRequest(`${importPath(batchId)}/commit`, {
     method: 'POST',
     accessToken,
     body: { skip_row_ids: skipRowIds },
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isImportBatchDetail, 'Import');
 }
@@ -2230,11 +2273,13 @@ export async function listScenarios(
 export async function createScenario(
   accessToken: string,
   scenario: ScenarioCreate,
+  options: WriteOptions = {},
 ): Promise<PurchaseScenario> {
   const body = await apiRequest('/simulator/scenarios', {
     method: 'POST',
     accessToken,
     body: scenario,
+    idempotencyKey: idempotencyKeyFor(options),
   });
   return requireShape(body, isPurchaseScenario, 'Purchase scenario');
 }
@@ -2460,4 +2505,123 @@ export async function fetchAlerts(
   });
   const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
   return requireShape(body, isAlertsResponse, 'Alerts');
+}
+
+// --- /api/v1/audit-events (Milestone 10) --------------------------------------------------
+
+export const AUDIT_EVENT_TYPES = [
+  'transaction.created',
+  'transaction.voided',
+  'transfer.created',
+  'transfer.voided',
+  'snapshot.created',
+  'csv_import.committed',
+  'occurrence.settled_with_txn',
+  'occurrence.settled_manual',
+  'occurrence.skipped',
+  'savings_goal.created',
+  'savings_goal.archived',
+  'savings_allocation.created',
+  'purchase_scenario.created',
+  'purchase_scenario.archived',
+] as const;
+export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
+
+export const AUDIT_ENTITY_TYPES = [
+  'balance_snapshot',
+  'csv_import_batch',
+  'purchase_scenario',
+  'savings_allocation',
+  'savings_goal',
+  'scheduled_occurrence',
+  'transaction',
+  'transfer',
+] as const;
+export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
+
+/** Sanitized facts only: ids, dates, two-decimal amounts, counts, flags and status codes. */
+export type AuditMetadataValue = string | number | boolean | null;
+
+export interface AuditEvent {
+  id: string;
+  event_type: string;
+  entity_type: string;
+  entity_id: string | null;
+  request_id: string | null;
+  idempotency_key: string | null;
+  metadata: Record<string, AuditMetadataValue>;
+  /** UTC, `...Z`. */
+  created_at: string;
+}
+
+export interface AuditEventsPage {
+  items: AuditEvent[];
+  total_count: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AuditEventsQuery {
+  eventType?: AuditEventType;
+  entityType?: AuditEntityType;
+  /** 1..100, server default 50. */
+  limit?: number;
+  /** >= 0, server default 0. */
+  offset?: number;
+}
+
+function isAuditMetadataValue(value: unknown): value is AuditMetadataValue {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isInteger(value))
+  );
+}
+
+function isAuditEvent(value: unknown): value is AuditEvent {
+  if (!isRecord(value) || !isRecord(value.metadata) || Array.isArray(value.metadata)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.event_type === 'string' &&
+    value.event_type.length > 0 &&
+    typeof value.entity_type === 'string' &&
+    value.entity_type.length > 0 &&
+    isNullableString(value.entity_id) &&
+    isNullableString(value.request_id) &&
+    isNullableString(value.idempotency_key) &&
+    Object.values(value.metadata).every(isAuditMetadataValue) &&
+    isUtcTimestamp(value.created_at)
+  );
+}
+
+function isAuditEventsPage(value: unknown): value is AuditEventsPage {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    return false;
+  }
+  return (
+    value.items.every(isAuditEvent) &&
+    isCount(value.total_count) &&
+    isCount(value.limit) &&
+    isCount(value.offset) &&
+    value.items.length <= value.limit
+  );
+}
+
+/** Newest first (`created_at DESC, id DESC`); read-only. */
+export async function fetchAuditEvents(
+  accessToken: string,
+  query: AuditEventsQuery = {},
+  signal?: AbortSignal,
+): Promise<AuditEventsPage> {
+  const path = withQuery('/audit-events', {
+    event_type: query.eventType,
+    entity_type: query.entityType,
+    limit: query.limit,
+    offset: query.offset,
+  });
+  const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
+  return requireShape(body, isAuditEventsPage, 'Audit events');
 }

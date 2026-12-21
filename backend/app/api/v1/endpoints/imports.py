@@ -16,8 +16,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.imports import (
     CommitRequest,
     ImportBatchDetailResponse,
@@ -25,6 +27,7 @@ from app.api.v1.schemas.imports import (
 )
 from app.core.errors import AppError
 from app.domain.csv_import import CSV_FILE_TOO_LARGE, MAX_FILE_BYTES
+from app.services.audit import AuditService
 from app.services.csv_imports import CsvImportService
 
 router = APIRouter(prefix="/imports/csv", tags=["imports"])
@@ -145,11 +148,32 @@ def commit_import(
     batch_id: str,
     user: CurrentUser,
     session: RlsSession,
-    _active: ActiveProfile,
+    idem: Idempotency,
     body: CommitRequest | None = None,
-) -> ImportBatchDetailResponse:
+) -> ImportBatchDetailResponse | JSONResponse:
     skip = body.skip_row_ids if body is not None else []
-    view = CsvImportService(session).commit(
-        user.user_id, parse_resource_id(batch_id, "Import"), skip_row_ids=skip
-    )
-    return ImportBatchDetailResponse.from_view(view)
+
+    def action() -> ImportBatchDetailResponse:
+        view = CsvImportService(session).commit(
+            user.user_id, parse_resource_id(batch_id, "Import"), skip_row_ids=skip
+        )
+        committed = ImportBatchDetailResponse.from_view(view)
+        # Counts and ids only: never the rows, file name or any parsed CSV text.
+        AuditService(session).record(
+            user.user_id,
+            "csv_import.committed",
+            committed.id,
+            {
+                "account_id": committed.account_id,
+                "total_rows": committed.total_rows,
+                "imported_rows": committed.imported_rows,
+                "duplicate_rows": committed.duplicate_rows,
+                "error_rows": committed.error_rows,
+                "skipped_rows": len(set(skip)),
+                "status_to": committed.status,
+            },
+            idempotency_key=idem.key,
+        )
+        return committed
+
+    return idem.respond(body, status.HTTP_200_OK, action)

@@ -13,8 +13,10 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Query, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.transactions import (
     TransactionCreate,
     TransactionResponse,
@@ -25,6 +27,7 @@ from app.api.v1.schemas.transactions import (
 )
 from app.core.errors import AppError
 from app.repositories.transactions import TransactionFilters
+from app.services.audit import AuditService
 from app.services.transactions import NewTransaction, TransactionService
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -57,23 +60,41 @@ MAX_PAGE_SIZE = 200
     },
 )
 def create_transaction(
-    body: TransactionCreate, user: CurrentUser, session: RlsSession, _active: ActiveProfile
-) -> TransactionResponse:
-    transaction = TransactionService(session).create(
-        user.user_id,
-        NewTransaction(
-            account_id=body.account_id,
-            txn_type=body.txn_type,
-            amount_inr=body.amount_inr,
-            txn_date=body.txn_date,
-            merchant_or_title=body.merchant_or_title,
-            category_id=body.category_id,
-            txn_time_at=body.txn_time_at,
-            note=body.note,
-            status=body.status,
-        ),
-    )
-    return TransactionResponse.model_validate(transaction)
+    body: TransactionCreate, user: CurrentUser, session: RlsSession, idem: Idempotency
+) -> TransactionResponse | JSONResponse:
+    def action() -> TransactionResponse:
+        transaction = TransactionService(session).create(
+            user.user_id,
+            NewTransaction(
+                account_id=body.account_id,
+                txn_type=body.txn_type,
+                amount_inr=body.amount_inr,
+                txn_date=body.txn_date,
+                merchant_or_title=body.merchant_or_title,
+                category_id=body.category_id,
+                txn_time_at=body.txn_time_at,
+                note=body.note,
+                status=body.status,
+            ),
+        )
+        created = TransactionResponse.model_validate(transaction)
+        AuditService(session).record(
+            user.user_id,
+            "transaction.created",
+            created.id,
+            {
+                "account_id": created.account_id,
+                "category_id": created.category_id,
+                "txn_type": created.txn_type,
+                "status": created.status,
+                "amount_inr": created.amount_inr,
+                "txn_date": created.txn_date,
+            },
+            idempotency_key=idem.key,
+        )
+        return created
+
+    return idem.respond(body, status.HTTP_201_CREATED, action)
 
 
 @router.get("", response_model=list[TransactionResponse], responses=_AUTH_ERRORS)
@@ -168,12 +189,29 @@ def void_transaction(
     transaction_id: str,
     user: CurrentUser,
     session: RlsSession,
-    _active: ActiveProfile,
+    idem: Idempotency,
     body: Annotated[VoidRequest | None, Body()] = None,
-) -> TransactionResponse:
-    transaction = TransactionService(session).void(
-        user.user_id,
-        parse_resource_id(transaction_id, "Transaction"),
-        void_reason=body.void_reason if body is not None else None,
-    )
-    return TransactionResponse.model_validate(transaction)
+) -> TransactionResponse | JSONResponse:
+    def action() -> TransactionResponse:
+        transaction = TransactionService(session).void(
+            user.user_id,
+            parse_resource_id(transaction_id, "Transaction"),
+            void_reason=body.void_reason if body is not None else None,
+        )
+        voided = TransactionResponse.model_validate(transaction)
+        AuditService(session).record(
+            user.user_id,
+            "transaction.voided",
+            voided.id,
+            {
+                "account_id": voided.account_id,
+                "txn_type": voided.txn_type,
+                "amount_inr": voided.amount_inr,
+                "txn_date": voided.txn_date,
+                "status_to": voided.status,
+            },
+            idempotency_key=idem.key,
+        )
+        return voided
+
+    return idem.respond(body, status.HTTP_200_OK, action)

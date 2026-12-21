@@ -1,4 +1,6 @@
 import type {
+  AuditEvent,
+  AuditEventsPage,
   Account,
   AlertCategory,
   AlertsResponse,
@@ -826,4 +828,63 @@ export function alertsResponse(overrides: Partial<AlertsResponse> = {}): AlertsR
     alerts,
     ...overrides,
   };
+}
+
+// --- Milestone 10: audit events -------------------------------------------------------------
+
+export function auditEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
+  return {
+    id: 'evt-1',
+    event_type: 'transaction.created',
+    entity_type: 'transaction',
+    entity_id: 'txn-0001-aaaa-bbbb',
+    request_id: 'req-12345678',
+    idempotency_key: '3f0c9a52-6d2e-4bb0-9a43-6e8f1d2c7b10',
+    metadata: {
+      account_id: 'acc-11112222-3333',
+      amount_inr: '1250.50',
+      category_id: null,
+      status: 'POSTED',
+      txn_date: '2026-03-14',
+      txn_type: 'EXPENSE',
+    },
+    created_at: '2026-03-15T06:00:05.123456Z',
+    ...overrides,
+  };
+}
+
+export const VOID_EVENT = auditEvent({
+  id: 'evt-2',
+  event_type: 'transaction.voided',
+  idempotency_key: null,
+  metadata: {
+    account_id: 'acc-11112222-3333',
+    amount_inr: '1250.50',
+    status_to: 'VOIDED',
+    txn_date: '2026-03-14',
+    txn_type: 'EXPENSE',
+  },
+  created_at: '2026-03-15T07:30:00Z',
+});
+
+export const IMPORT_EVENT = auditEvent({
+  id: 'evt-3',
+  event_type: 'csv_import.committed',
+  entity_type: 'csv_import_batch',
+  idempotency_key: null,
+  metadata: {
+    account_id: 'acc-11112222-3333',
+    duplicate_rows: 1,
+    error_rows: 0,
+    imported_rows: 4,
+    skipped_rows: 1,
+    status_to: 'COMMITTED',
+    total_rows: 6,
+  },
+  created_at: '2026-03-15T08:00:00Z',
+});
+
+export function auditEventsPage(overrides: Partial<AuditEventsPage> = {}): AuditEventsPage {
+  const items = overrides.items ?? [IMPORT_EVENT, VOID_EVENT, auditEvent()];
+  return { items, total_count: items.length, limit: 25, offset: 0, ...overrides };
 }

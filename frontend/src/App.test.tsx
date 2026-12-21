@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App.tsx';
 import { fakeAuthGateway, TEST_SESSION } from './test/fakeAuthGateway.ts';
-import { alertsResponse, stsResponse } from './test/fixtures.ts';
+import { alertsResponse, auditEventsPage, stsResponse } from './test/fixtures.ts';
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -110,6 +110,8 @@ describe('App authentication shell', () => {
             ? jsonResponse(200, stsResponse())
             : url.includes('/alerts')
             ? jsonResponse(200, alertsResponse())
+            : url.includes('/audit-events')
+            ? jsonResponse(200, auditEventsPage())
             : url.includes('/accounts') ||
               url.includes('/categories') ||
               url.includes('/transactions') ||
@@ -218,6 +220,29 @@ describe('App authentication shell', () => {
     ).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/alerts',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('opens Activity fourth, after Overview, the Simulator and Alerts', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.slice(0, 4).map((tab) => tab.textContent)).toEqual([
+      'Overview',
+      'Simulator',
+      'Alerts',
+      'Activity',
+    ]);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity' }));
+    expect(screen.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { name: 'Activity' })).toBeInTheDocument();
+    expect(await screen.findAllByTestId('activity-event')).toHaveLength(3);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/audit-events?limit=25&offset=0',
       expect.objectContaining({ method: 'GET' }),
     );
   });

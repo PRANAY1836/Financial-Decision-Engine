@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-21 (Milestone 9 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-21 (Milestone 10 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -13,8 +13,9 @@ _Last updated: 2026-12-21 (Milestone 9 implemented and verified against PostgreS
 | M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `03fdf19`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration); committed as `e3cd283`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip); committed as `dba1ca2`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M10–M12 | Not started |
+| M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`); committed as `2d09058`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0008_idempotency_and_audit_events`). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M11–M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -132,6 +133,140 @@ _Last updated: 2026-12-21 (Milestone 9 implemented and verified against PostgreS
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 10: what exists
+
+- **Migration `0008_idempotency_and_audit_events`** (revises
+  `0007_purchase_scenarios`): `app.idempotency_keys` and `app.audit_events`
+  (application tables 16 and 17 of 18, owned by `fde_migrator`, ENABLE +
+  FORCE RLS, one fail-closed owner policy each; head has 19 policies).
+  `fde_rls_user` has `SELECT, INSERT, UPDATE` (never `DELETE`) on idempotency
+  keys and `SELECT, INSERT` only on audit events, which are append-only. The
+  `BEFORE UPDATE` guard `app.trg_guard_idempotency_key_update()` (owner
+  `fde_migrator`, `SET search_path = ''`) raises `FDE03` for any change to an
+  unexpired `COMPLETED` row and for a completion with another claim token.
+  See [DATA_MODEL.md](DATA_MODEL.md#milestone-10-tables-revision-0008_idempotency_and_audit_events).
+  `test_alembic.py` and `.github/workflows/ci.yml` expect the new head and
+  add a `0008 → 0007 → head` round trip.
+- **Fenced two-transaction idempotency** (ADR-0009):
+  `repositories/idempotency_keys.py`, `services/idempotency.py` (key
+  validation, the canonical request hash, T1 claim with `INSERT … ON
+  CONFLICT DO NOTHING` then `SELECT … FOR UPDATE NOWAIT`, replay, 409/422
+  decisions, stale and expired re-claims, the fenced T2 completion, the
+  best-effort lease release) and `api/idempotency.py` (the `Idempotency`
+  dependency that replaces `ActiveProfile` on the nine wired routes, and
+  `respond(...)`, which returns the stored JSON with
+  `Idempotency-Replayed: true` on a replay). Without the header the routes
+  behave exactly as before. CORS now allows `Idempotency-Key` and exposes
+  `Idempotency-Replayed`. See
+  [API_CONTRACTS.md](API_CONTRACTS.md#idempotency-keys-milestone-10).
+- **Audit events:** `services/audit.py` (`AuditService.record`, a fixed
+  catalogue of 14 event types with their entity type and allowed metadata
+  keys, strict sanitizing: ids, two-decimal amounts, ISO dates, counts,
+  booleans and short codes only), `repositories/audit_events.py`, and a
+  `record` call inside the same transaction as each of the 14 actions.
+  **`GET /api/v1/audit-events`** (`endpoints/audit_events.py`,
+  `schemas/audit.py`) lists a user's events newest first with
+  `event_type` / `entity_type` filters and `limit` / `offset` paging.
+- **Frontend:**
+  - `apiClient.ts`: `idempotencyKey` on `apiRequest`; `WriteOptions` and
+    `idempotencyKeyFor` (a fresh `crypto.randomUUID()` per call unless the
+    caller passes a key to retry with) on `createTransaction`,
+    `voidTransaction`, `createTransfer`, `voidTransfer`, `recordSnapshot`,
+    `commitCsvImport`, `settleWithTransaction`, `settleManually` and
+    `createScenario`; friendly messages for the four idempotency codes;
+    `fetchAuditEvents` with runtime guards for every field (metadata values
+    must be strings, integers, booleans or `null`). No new npm package.
+  - **Activity** tab, fourth after Overview, Simulator and Alerts
+    (`ActivityPanel.tsx`, `activityView.ts`): newest events first with a
+    readable label, the local time (UTC in the line below and in the
+    tooltip), a "safe retry" mark for keyed requests and the metadata as
+    labelled facts (amounts in INR, calendar dates, short ids, a status
+    change as "Pending → Settled"); an event filter; Newer / Older paging of
+    25; Refresh; the empty state; inline errors and the lockout notice.
+
+### Deviations and decisions (Milestone 10)
+
+1. **Profile provisioning before the claim.** With a key, the profile is
+   provisioned and the deletion lockout checked in a short transaction of
+   its own that commits before T1, because the claim row references the
+   profile and a first-ever request would otherwise claim against an
+   uncommitted profile. Without a key, provisioning stays in the request's
+   transaction as before. Order of checks: 401, 403, 422
+   `INVALID_IDEMPOTENCY_KEY`, 422 `VALIDATION_ERROR` (FastAPI validates the
+   body before the route runs, so an invalid body never creates a claim).
+2. **Request hash:** SHA-256 of the canonical JSON of `{method,
+   route_template, path_params, body}` where `body` is the *validated*
+   request body (`model_dump(mode="json")`) and UUID path parameters are
+   canonical. Two requests that validate to the same values (key order,
+   `"250.0"` vs `"250.00"`, an upper-case UUID in the path) are the same
+   request.
+3. **`route_template` is the full template** including `/api/v1`, derived
+   from the matched route (FastAPI keeps an including router's prefix out of
+   `route.path`).
+4. **Errors are never stored.** A business failure (any 4xx or 5xx raised by
+   the action) rolls back T2 and releases the lease at once; a retry with the
+   same key, corrected or not, re-claims it. Only success responses are
+   replayed.
+5. **Commit-time failure after completion:** if T2's `COMMIT` itself fails
+   (for example the deferred transfer validator, 500
+   `TRANSFER_INTEGRITY_VIOLATION`) after the completion update, nothing is
+   stored and the lease is not released; it expires after 60 seconds.
+6. **`request_id` truncation:** `audit_events.request_id` is `varchar(64)`
+   as specified, while `X-Request-ID` may be up to 128 characters
+   (Milestone 1); the event keeps the first 64.
+7. **Audit events are written for every request**, keyed or not;
+   `idempotency_key` records the key when there was one. A replay writes no
+   second event. `savings_goal.archived` is written only for a `PATCH` that
+   archives an active goal, and `purchase_scenario.archived` only when the
+   scenario was not archived already (archiving is idempotent).
+   `occurrence.skipped` is audited but its route is not in the brief's
+   idempotency list and takes no key.
+8. **Lease and retention** are fixed at 60 seconds and 24 hours, computed by
+   the database clock (`now()`), not the service clock.
+9. **Frontend keys:** each call sends a new random key, so two deliberate
+   submissions stay two writes; a caller that retries the same write passes
+   the same `idempotencyKey`. No screen retries automatically yet.
+
+### Milestone 10 verification (2026-12-21, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256` on every `pg_hba.conf` line) and newly generated passwords,
+using the PostgreSQL 16.16 binaries kept from Milestone 4 (no new download).
+`init-roles.sh` (unchanged) completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| Server version (startup log) | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `bash infra/postgres/run-migrations.sh upgrade head` on the fresh database | **PASS**: `→ 0001 → … → 0007 → 0008_idempotency_and_audit_events`; post-migration "verified (no lingering membership, no CREATE on app)". Catalog: version `0008_idempotency_and_audit_events`, 19 policies, 18 tables in `app` (17 application tables + `alembic_version`), the guard function present, 0 validator memberships |
+| `run-migrations.sh downgrade 0007_purchase_scenarios` | **PASS**: version `0007_purchase_scenarios`, 17 policies, 16 tables, no guard function, 0 memberships |
+| `run-migrations.sh upgrade head` again | **PASS**: version `0008_idempotency_and_audit_events`, 19 policies, 18 tables, 1 guard function, 0 memberships |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 177 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 177 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16, nothing else running, run once) | **PASS**: **1413 passed** in 589.46 s (1282 before Milestone 10; 131 new: `test_m10_idempotency_audit` 28, `test_cors` 2, `test_m10_schema_rls` 65, `test_m10_idempotency_audit_api` 36; `test_alembic` updated for the new head and the `0008 → 0007 → head` round trip) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` (nothing else running) | **PASS**: 367 tests in 35 files (319 in 32 before Milestone 10; 48 new: `auditApi` 35, `activityView` 6, `ActivityPanel` 6, `App` 1) |
+| `npm run build` | **PASS** (Vite warns that the main chunk is 1,052.94 kB, gzip 292.61 kB, over its 500 kB advisory limit; it was 1,043.85 kB at Milestone 9; not an error) |
+| Activity tab in a real browser | **NOT RUN** for M10 (covered by component tests with a fake auth gateway) |
+| Live API smoke over HTTP | **NOT RUN** for M10 (the 36 API tests drive the real app and PG 16.16 through TestClient, including real `FOR UPDATE NOWAIT` contention from a second connection) |
+| UI in a browser against a real Supabase project | **NOT RUN** (no Supabase project credentials) |
+| Password scan | The 5 generated passwords: **0** hits in the repository working tree, the saved diff (with every untracked file) and the kept logs; the control check against the credentials file matched |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`: "server stopped"); 0 listeners on 55432; 0 `postgres` processes. Data directory and the credentials file deleted. The PG 16.16 binaries are **kept** in the scratch folder outside the repository |
+
+Fixes made during implementation and verification:
+
+- A re-claimed key wrote `response_body` as the JSON value `null` instead
+  of SQL NULL, which `ck_idempotency_keys_status_response` refused (500 on
+  re-claim). The ORM column is now `JSONB(none_as_null=True)`.
+- `route_template` came out as `/transactions` because FastAPI keeps the
+  `/api/v1` prefix out of `route.path`; the template is now derived from the
+  matched route and the request path (`/api/v1/transactions`).
+- The browser could not have sent `Idempotency-Key` cross-origin: CORS now
+  allows it and exposes `Idempotency-Replayed` (two new CORS unit tests).
+- The Activity panel set its loading state synchronously inside an effect
+  (ESLint `react-hooks/set-state-in-effect`); it is now set in the event
+  handlers that start a load.
 
 ## Milestone 9: what exists
 
@@ -1135,15 +1270,16 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M8 `0006` round trip and the M7–M9 tests) | NOT RUN (no run is recorded here; M4–M8 are committed, M8 as `dba1ca2`; the M9 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M10 `0007` and M8 `0006` round trips and the M7–M10 tests) | NOT RUN (no run is recorded here; M4–M9 are committed, M9 as `2d09058`; the M10 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–9 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–10 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
 budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import,
-Safe-to-Spend, purchase-simulator and alerts checks listed above; those are not
+Safe-to-Spend, purchase-simulator, alerts, idempotency and audit-event
+checks listed above; those are not
 substitutes for the frozen `AT-*` definitions.
 
 ## Open items
@@ -1217,3 +1353,19 @@ substitutes for the frozen `AT-*` definitions.
 24. `GET /alerts` reads the same inputs as `GET /sts` plus a ledger window,
     so open items 16 (one read snapshot) and 17 (paging or a stored running
     balance) apply to it as well.
+25. Confirm the Milestone 10 choices under "Deviations and decisions
+    (Milestone 10)" against frozen v1.3 and ADR-0009, especially the
+    separately committed profile provisioning (1), the request-hash
+    definition (2), the commit-time failure case (5) and the
+    `request_id` truncation (6).
+26. Expired `app.idempotency_keys` rows are re-claimed in place but never
+    purged (no application role has `DELETE`); add a purge job (for example
+    for rows expired more than 7 days ago) with Milestone 11 or 12.
+27. Milestone 11: the deletion pipeline must also remove idempotency keys
+    and audit events (no application role has `DELETE` on either; audit
+    events have no `UPDATE` either), and decide whether a deletion leaves a
+    final non-personal audit record.
+28. Wire `Idempotency-Key` onto the remaining writes (account, category,
+    budget, recurring-rule, occurrence, savings and scenario-archive routes)
+    if frozen v1.3 requires it; Milestone 10 covers the nine high-value
+    routes named in the brief.

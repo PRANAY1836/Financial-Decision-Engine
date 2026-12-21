@@ -20,6 +20,7 @@ from app.core.errors import REQUEST_ID_HEADER, register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
 from app.db.session import create_db_engine, create_session_factory
+from app.services.idempotency import IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_REPLAYED_HEADER
 
 
 def create_app(
@@ -66,8 +67,13 @@ def create_app(
         allow_origins=list(settings.cors_allowed_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER],
-        expose_headers=[REQUEST_ID_HEADER],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            REQUEST_ID_HEADER,
+            IDEMPOTENCY_KEY_HEADER,
+        ],
+        expose_headers=[REQUEST_ID_HEADER, IDEMPOTENCY_REPLAYED_HEADER],
         max_age=600,
     )
     app.add_middleware(RequestContextMiddleware)

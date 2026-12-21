@@ -7,12 +7,16 @@ request's single transaction; the deferred validator re-checks them at COMMIT.
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Query, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.transactions import VoidRequest
 from app.api.v1.schemas.transfers import TransferCreate, TransferResponse
+from app.services.audit import AuditService, MetadataValue
 from app.services.transfers import NewTransfer, TransferService
 
 router = APIRouter(prefix="/transfers", tags=["transfers"])
@@ -44,20 +48,45 @@ MAX_PAGE_SIZE = 200
     },
 )
 def create_transfer(
-    body: TransferCreate, user: CurrentUser, session: RlsSession, _active: ActiveProfile
-) -> TransferResponse:
-    view = TransferService(session).create(
-        user.user_id,
-        NewTransfer(
-            from_account_id=body.from_account_id,
-            to_account_id=body.to_account_id,
-            amount_inr=body.amount_inr,
-            transfer_date=body.transfer_date,
-            transfer_time_at=body.transfer_time_at,
-            note=body.note,
-        ),
+    body: TransferCreate, user: CurrentUser, session: RlsSession, idem: Idempotency
+) -> TransferResponse | JSONResponse:
+    def action() -> TransferResponse:
+        view = TransferService(session).create(
+            user.user_id,
+            NewTransfer(
+                from_account_id=body.from_account_id,
+                to_account_id=body.to_account_id,
+                amount_inr=body.amount_inr,
+                transfer_date=body.transfer_date,
+                transfer_time_at=body.transfer_time_at,
+                note=body.note,
+            ),
+        )
+        created = TransferResponse.from_view(view)
+        _audit_transfer(session, user.user_id, "transfer.created", created, idem.key)
+        return created
+
+    return idem.respond(body, status.HTTP_201_CREATED, action)
+
+
+def _audit_transfer(
+    session: RlsSession,
+    user_id: UUID,
+    event_type: str,
+    transfer: TransferResponse,
+    idempotency_key: str | None,
+) -> None:
+    metadata: dict[str, MetadataValue] = {
+        "from_account_id": transfer.from_account_id,
+        "to_account_id": transfer.to_account_id,
+        "amount_inr": transfer.amount_inr,
+        "transfer_date": transfer.transfer_date,
+    }
+    if event_type == "transfer.voided":
+        metadata["status_to"] = transfer.status
+    AuditService(session).record(
+        user_id, event_type, transfer.id, metadata, idempotency_key=idempotency_key
     )
-    return TransferResponse.from_view(view)
 
 
 @router.get("", response_model=list[TransferResponse], responses=_AUTH_ERRORS)
@@ -91,12 +120,17 @@ def void_transfer(
     transfer_id: str,
     user: CurrentUser,
     session: RlsSession,
-    _active: ActiveProfile,
+    idem: Idempotency,
     body: Annotated[VoidRequest | None, Body()] = None,
-) -> TransferResponse:
-    view = TransferService(session).void(
-        user.user_id,
-        parse_resource_id(transfer_id, "Transfer"),
-        void_reason=body.void_reason if body is not None else None,
-    )
-    return TransferResponse.from_view(view)
+) -> TransferResponse | JSONResponse:
+    def action() -> TransferResponse:
+        view = TransferService(session).void(
+            user.user_id,
+            parse_resource_id(transfer_id, "Transfer"),
+            void_reason=body.void_reason if body is not None else None,
+        )
+        voided = TransferResponse.from_view(view)
+        _audit_transfer(session, user.user_id, "transfer.voided", voided, idem.key)
+        return voided
+
+    return idem.respond(body, status.HTTP_200_OK, action)

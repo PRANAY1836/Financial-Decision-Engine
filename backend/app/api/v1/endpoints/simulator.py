@@ -13,14 +13,17 @@ TARGET_DATE_OUT_OF_RANGE.
 from __future__ import annotations
 
 from fastapi import APIRouter, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.simulator import (
     ScenarioCreate,
     ScenarioResponse,
     SimulationRequest,
     SimulationResponse,
 )
+from app.services.audit import AuditService
 from app.services.simulator import SimulatorService
 
 router = APIRouter(prefix="/simulator", tags=["simulator"])
@@ -70,10 +73,26 @@ def list_scenarios(
     responses={**_AUTH_ERRORS, **_TARGET_ERRORS},
 )
 def create_scenario(
-    body: ScenarioCreate, user: CurrentUser, session: RlsSession, profile: ActiveProfile
-) -> ScenarioResponse:
-    row = SimulatorService(session).create(user.user_id, profile, body.to_new())
-    return ScenarioResponse.from_row(row)
+    body: ScenarioCreate, user: CurrentUser, session: RlsSession, idem: Idempotency
+) -> ScenarioResponse | JSONResponse:
+    def action() -> ScenarioResponse:
+        row = SimulatorService(session).create(user.user_id, idem.profile, body.to_new())
+        created = ScenarioResponse.from_row(row)
+        AuditService(session).record(
+            user.user_id,
+            "purchase_scenario.created",
+            created.id,
+            {
+                "purchase_amount_inr": created.purchase_amount_inr,
+                "target_date": created.target_date,
+                "horizon_days": created.horizon_days,
+                "emi_mode": created.emi.mode if created.emi is not None else None,
+            },
+            idempotency_key=idem.key,
+        )
+        return created
+
+    return idem.respond(body, status.HTTP_201_CREATED, action)
 
 
 @router.get(
@@ -112,7 +131,15 @@ def evaluate_scenario(
 def archive_scenario(
     scenario_id: str, user: CurrentUser, session: RlsSession, _active: ActiveProfile
 ) -> ScenarioResponse:
-    row = SimulatorService(session).archive(
-        user.user_id, parse_resource_id(scenario_id, "Purchase scenario")
-    )
-    return ScenarioResponse.from_row(row)
+    service = SimulatorService(session)
+    scenario = parse_resource_id(scenario_id, "Purchase scenario")
+    was_archived = service.get(user.user_id, scenario).is_archived
+    archived = ScenarioResponse.from_row(service.archive(user.user_id, scenario))
+    if not was_archived:  # archiving again changes nothing and records nothing
+        AuditService(session).record(
+            user.user_id,
+            "purchase_scenario.archived",
+            archived.id,
+            {"is_archived_from": False, "is_archived_to": True},
+        )
+    return archived

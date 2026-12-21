@@ -1,6 +1,6 @@
 # API Contracts
 
-> **Provenance:** Written in Milestone 1, extended in Milestones 2, 3 and 4. The endpoints below are implemented and covered by tests.
+> **Provenance:** Written in Milestone 1, extended in Milestones 2-10. The endpoints below are implemented and covered by tests.
 
 Base path: `/api/v1` (Architecture v1.3 foundation invariant). Every response
 carries an `X-Request-ID` header. A valid client-supplied value (8–128 chars of
@@ -861,3 +861,121 @@ example the age of a snapshot that does not exist).
 
 Another user's data never appears: each user sees only alerts computed from
 their own accounts, occurrences, budgets and transactions.
+
+## Idempotency keys (Milestone 10)
+
+### `Idempotency-Key` request header
+
+Optional on nine high-value writes. **Without the header every route behaves
+exactly as in Milestones 1-9.**
+
+| Route | Success |
+|-------|---------|
+| `POST /api/v1/transactions` | 201 |
+| `POST /api/v1/transactions/{transaction_id}/void` | 200 |
+| `POST /api/v1/transfers` | 201 |
+| `POST /api/v1/transfers/{transfer_id}/void` | 200 |
+| `POST /api/v1/accounts/{account_id}/snapshots` | 201 |
+| `POST /api/v1/imports/csv/{batch_id}/commit` | 200 |
+| `POST /api/v1/occurrences/{occurrence_id}/settle-with-transaction` | 200 |
+| `POST /api/v1/occurrences/{occurrence_id}/settle-manual` | 200 |
+| `POST /api/v1/simulator/scenarios` | 201 |
+
+A key is **1-128 printable, non-whitespace ASCII characters** (`0x21-0x7E`),
+kept exactly as sent; anything else (empty, too long, a space, a tab,
+non-ASCII) is **422 `INVALID_IDEMPOTENCY_KEY`** and nothing is written. The
+order of checks is: 401, then **403 `ACCOUNT_DELETION_IN_PROGRESS`**, then the
+key, then the body (422 `VALIDATION_ERROR`, before any claim). CORS allows
+the `Idempotency-Key` request header and exposes `Idempotency-Replayed`.
+
+A key is scoped to the user, the method and the route template: the same key
+on another route, or from another user, is a different key. A stored result
+is kept for **24 hours**.
+
+The **request hash** is the SHA-256 hex digest of the canonical JSON (keys
+sorted, no whitespace) of `{method, route_template, path_params, body}`:
+`route_template` is the full template (`/api/v1/transactions/{transaction_id}/void`),
+UUID path parameters are in canonical lower-case form, and `body` is the
+validated request body as JSON (`null` when there is none). Key order and
+equivalent spellings that validate to the same value (`"250.0"` and
+`"250.00"`) therefore hash alike.
+
+### Fenced two-transaction protocol ([ADR-0009](decisions/ADR-0009.md))
+
+**T1 (claim, committed on its own RLS-bound session).** `INSERT … ON
+CONFLICT DO NOTHING` a row with a fresh `claim_token`, `IN_PROGRESS`,
+`locked_until = now() + 60 s` and `expires_at = now() + 24 h`. If the key
+exists, `SELECT … FOR UPDATE NOWAIT` it:
+
+| Existing row | Same request hash | Other request hash |
+|--------------|-------------------|--------------------|
+| Locked by another transaction (SQLSTATE 55P03) | **409 `IDEMPOTENCY_CONFLICT`** | 409 `IDEMPOTENCY_CONFLICT` |
+| `COMPLETED`, unexpired | **replay**: the stored status and body, plus `Idempotency-Replayed: true` | **422 `IDEMPOTENCY_KEY_REUSED`** |
+| `IN_PROGRESS`, lease active | **409 `IDEMPOTENCY_CONFLICT`** | **422 `IDEMPOTENCY_KEY_REUSED`** |
+| Expired (`expires_at <= now()`), or `IN_PROGRESS` with a stale lease | re-claimed: new token, new hash, new lease and expiry, response cleared | re-claimed the same way |
+
+**T2 (the request's own transaction).** The business write and its audit
+event, then the fenced completion `UPDATE … SET status = 'COMPLETED',
+response_status, response_body, completed_at WHERE id = :id AND claim_token =
+:token AND status = 'IN_PROGRESS'`. If it updates anything but one row,
+another request re-claimed the key: T2 rolls back (the business write and
+its audit event with it) and the response is **409
+`IDEMPOTENCY_CLAIM_LOST`**. The guard trigger enforces the same fence in the
+database (SQLSTATE `FDE03`).
+
+If the business write fails (any 4xx or 5xx), T2 rolls back, nothing is
+stored and the lease is released at once (`locked_until = now()`, best
+effort in its own transaction), so a corrected retry with the same key can
+re-claim it immediately. Error responses are never stored or replayed. If T2
+fails at `COMMIT` after a successful completion update, the lease is not
+released and simply expires after 60 seconds.
+
+A replay returns exactly the first response's status and JSON body; the
+only difference is the `Idempotency-Replayed: true` header (and a new
+`X-Request-ID`). A first response never carries `Idempotency-Replayed`.
+
+| HTTP | `code` | When |
+|------|--------|------|
+| 409 | `IDEMPOTENCY_CONFLICT` | The key is in use by a request still in progress, or its row is locked right now |
+| 409 | `IDEMPOTENCY_CLAIM_LOST` | The claim was taken over before completion; nothing was written |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | The key was used with a different request |
+| 422 | `INVALID_IDEMPOTENCY_KEY` | The header is not 1-128 printable non-whitespace ASCII characters |
+
+## Audit events (Milestone 10)
+
+Every state change below writes one row to `app.audit_events` **in the same
+database transaction** as the change, so an event exists only for a change
+that was committed. Metadata holds sanitized facts only (see
+[DATA_MODEL.md](DATA_MODEL.md#appaudit_events-append-only) for the keys of
+each event).
+
+`transaction.created`, `transaction.voided`, `transfer.created`,
+`transfer.voided`, `snapshot.created`, `csv_import.committed`,
+`occurrence.settled_with_txn`, `occurrence.settled_manual`,
+`occurrence.skipped`, `savings_goal.created`, `savings_goal.archived` (a
+`PATCH` that sets `is_archived: true` on an active goal),
+`savings_allocation.created`, `purchase_scenario.created`,
+`purchase_scenario.archived` (only when it was not archived already).
+
+### `GET /api/v1/audit-events`
+
+Read-only. Needs a Bearer token (**401**), runs inside the RLS transaction
+(each user sees only their own events) and returns **403
+`ACCOUNT_DELETION_IN_PROGRESS`** while deletion is pending.
+
+| Query parameter | Values | Default |
+|-----------------|--------|---------|
+| `event_type` | one of the 14 event types above | no filter |
+| `entity_type` | `balance_snapshot`, `csv_import_batch`, `purchase_scenario`, `savings_allocation`, `savings_goal`, `scheduled_occurrence`, `transaction`, `transfer` | no filter |
+| `limit` | integer `1..100` | 50 |
+| `offset` | integer `>= 0` | 0 |
+
+Unknown parameters and out-of-range or unknown values are **422
+`VALIDATION_ERROR`**.
+
+**200** response: `{items, total_count, limit, offset}`, newest first
+(`created_at DESC, id DESC`); `total_count` counts every matching event
+before paging. Item: `{id, event_type, entity_type, entity_id, request_id,
+idempotency_key, metadata, created_at}`; `created_at` is UTC (`...Z`),
+`metadata` a flat object whose values are strings (ids, ISO dates,
+two-decimal amounts, status codes), integers (counts), booleans or `null`.

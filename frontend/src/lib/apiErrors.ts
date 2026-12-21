@@ -15,7 +15,11 @@ import {
   CSV_TOO_MANY_ROWS,
   GOAL_ARCHIVED,
   GOAL_NAME_CONFLICT,
+  IDEMPOTENCY_CLAIM_LOST,
+  IDEMPOTENCY_CONFLICT,
+  IDEMPOTENCY_KEY_REUSED,
   IMPORT_BATCH_ALREADY_COMMITTED,
+  INVALID_IDEMPOTENCY_KEY,
   IMPORT_ROW_NOT_IN_BATCH,
   NO_IMPORTABLE_ROWS,
   OCCURRENCE_NOT_PENDING,
@@ -69,6 +73,13 @@ const FRIENDLY: Record<string, string> = {
   [IMPORT_ROW_NOT_IN_BATCH]:
     'A row you chose to skip is not part of this import. Reload and try again.',
   [NO_IMPORTABLE_ROWS]: 'There are no valid rows left to import.',
+  [IDEMPOTENCY_CONFLICT]:
+    'This request is still being processed. Wait a moment, then check before trying again.',
+  [IDEMPOTENCY_KEY_REUSED]:
+    'This retry does not match the original request, so nothing was changed. Start a new one.',
+  [IDEMPOTENCY_CLAIM_LOST]:
+    'Another attempt took over this request, so this one changed nothing. Reload to see the result.',
+  [INVALID_IDEMPOTENCY_KEY]: 'The request carried an invalid retry key. Please try again.',
   VALIDATION_ERROR: 'Some values were not accepted. Check the form and try again.',
   NOT_FOUND: 'This item no longer exists.',
 };

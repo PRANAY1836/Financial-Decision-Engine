@@ -18,6 +18,7 @@ from app.api.v1.schemas.savings import (
     SavingsGoalResponse,
     SavingsGoalUpdate,
 )
+from app.services.audit import AuditService
 from app.services.savings import NewAllocation, NewGoal, SavingsService
 
 router = APIRouter(prefix="/savings-goals", tags=["savings"])
@@ -60,7 +61,18 @@ def create_goal(
             note=body.note,
         ),
     )
-    return SavingsGoalResponse.from_summary(summary)
+    created = SavingsGoalResponse.from_summary(summary)
+    AuditService(session).record(
+        user.user_id,
+        "savings_goal.created",
+        created.id,
+        {
+            "target_amount_inr": created.target_amount_inr,
+            "target_date": created.target_date,
+            "dedicated_account_id": created.dedicated_account_id,
+        },
+    )
+    return created
 
 
 @router.get("", response_model=list[SavingsGoalResponse], responses=_AUTH_ERRORS)
@@ -100,10 +112,19 @@ def update_goal(
     session: RlsSession,
     _active: ActiveProfile,
 ) -> SavingsGoalResponse:
-    summary = SavingsService(session).update_goal(
-        user.user_id, parse_resource_id(goal_id, "Savings goal"), body.changes()
-    )
-    return SavingsGoalResponse.from_summary(summary)
+    service, changes = SavingsService(session), body.changes()
+    goal = parse_resource_id(goal_id, "Savings goal")
+    archiving = changes.get("is_archived") is True
+    was_archived = archiving and service.get_goal(user.user_id, goal).goal.is_archived
+    updated = SavingsGoalResponse.from_summary(service.update_goal(user.user_id, goal, changes))
+    if archiving and not was_archived and updated.is_archived:
+        AuditService(session).record(
+            user.user_id,
+            "savings_goal.archived",
+            updated.id,
+            {"is_archived_from": False, "is_archived_to": True},
+        )
+    return updated
 
 
 @router.post(
@@ -129,7 +150,21 @@ def add_allocation(
             note=body.note,
         ),
     )
-    return AllocationResponse.model_validate(allocation)
+    created = AllocationResponse.model_validate(allocation)
+    AuditService(session).record(
+        user.user_id,
+        "savings_allocation.created",
+        created.id,
+        {
+            "goal_id": created.goal_id,
+            "source_account_id": created.source_account_id,
+            "allocation_mode": created.allocation_mode,
+            "amount_inr": created.amount_inr,
+            "allocation_date": created.allocation_date,
+            "status": created.status,
+        },
+    )
+    return created
 
 
 @router.get(

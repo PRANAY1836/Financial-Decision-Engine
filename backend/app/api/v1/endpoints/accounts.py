@@ -10,11 +10,14 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Query, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveProfile, CurrentUser, RlsSession, parse_resource_id
+from app.api.idempotency import Idempotency
 from app.api.v1.schemas.accounts import AccountCreate, AccountResponse, AccountUpdate
 from app.api.v1.schemas.snapshots import SnapshotCreate, SnapshotResponse
 from app.services.accounts import AccountService
+from app.services.audit import AuditService
 from app.services.snapshots import NewSnapshot, SnapshotService
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -107,23 +110,39 @@ def record_snapshot(
     body: SnapshotCreate,
     user: CurrentUser,
     session: RlsSession,
-    profile: ActiveProfile,
-) -> SnapshotResponse:
-    snapshot = SnapshotService(session).record(
-        user.user_id,
-        parse_resource_id(account_id, "Account"),
-        NewSnapshot(
-            balance_inr=body.balance_inr,
-            balance_basis=body.balance_basis,
-            boundary_mode=body.boundary_mode,
-            snapshot_date=body.snapshot_date,
-            snapshot_time_at=body.snapshot_time_at,
-            snapshot_timezone=body.snapshot_timezone,
-            note=body.note,
-        ),
-        default_timezone=profile.timezone,
-    )
-    return SnapshotResponse.model_validate(snapshot)
+    idem: Idempotency,
+) -> SnapshotResponse | JSONResponse:
+    def action() -> SnapshotResponse:
+        snapshot = SnapshotService(session).record(
+            user.user_id,
+            parse_resource_id(account_id, "Account"),
+            NewSnapshot(
+                balance_inr=body.balance_inr,
+                balance_basis=body.balance_basis,
+                boundary_mode=body.boundary_mode,
+                snapshot_date=body.snapshot_date,
+                snapshot_time_at=body.snapshot_time_at,
+                snapshot_timezone=body.snapshot_timezone,
+                note=body.note,
+            ),
+            default_timezone=idem.profile.timezone,
+        )
+        created = SnapshotResponse.model_validate(snapshot)
+        AuditService(session).record(
+            user.user_id,
+            "snapshot.created",
+            created.id,
+            {
+                "account_id": created.account_id,
+                "balance_inr": created.balance_inr,
+                "boundary_mode": created.boundary_mode,
+                "snapshot_date": created.snapshot_date,
+            },
+            idempotency_key=idem.key,
+        )
+        return created
+
+    return idem.respond(body, status.HTTP_201_CREATED, action)
 
 
 @router.get(

@@ -762,8 +762,117 @@ recomputed on every evaluation and never stored
    purchase_amount_inr` fails too); a test pins every CHECK definition from
    the catalog.
 
+## Milestone 10 tables (revision `0008_idempotency_and_audit_events`)
+
+Two tables (application tables 16 and 17 of 18) follow the Milestone 3-8
+pattern: owned by `fde_migrator`, `REVOKE ALL` from
+`PUBLIC`/`anon`/`authenticated`, `ENABLE` + `FORCE ROW LEVEL SECURITY` and one
+`<table>_owner_isolation` policy (`AS PERMISSIVE FOR ALL TO fde_rls_user`,
+`USING` and `WITH CHECK` both the fail-closed `app.current_user_id`
+predicate). No other role has any privilege on either table. The revision
+needs no role switch but runs only through
+`infra/postgres/run-migrations.sh`. Head has **19 RLS policies** and three
+functions in `app`. Every constraint, index, function and trigger name is at
+most 63 bytes (asserted by `test_m10_schema_rls.py`).
+
+### `app.idempotency_keys` ([ADR-0009](decisions/ADR-0009.md))
+
+`fde_rls_user`: **`SELECT, INSERT, UPDATE` and never `DELETE`**. One row per
+claimed key; the protocol is described under *Fenced two-transaction
+idempotency* in [API_CONTRACTS.md](API_CONTRACTS.md).
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | PK (`gen_random_uuid()`); FK `user_id → user_profiles (user_id)` |
+| `method` | `varchar(10)` | `POST`, `PUT` or `PATCH` |
+| `route_template` | `varchar(160)` | not blank; the full template, e.g. `/api/v1/transactions/{transaction_id}/void` |
+| `idempotency_key` | `varchar(128)` | not blank; the header value exactly as sent |
+| `request_hash` | `char(64)` | lower-case hex (`^[0-9a-f]{64}$`) |
+| `claim_token` | `uuid` | a fresh token for every claim and re-claim |
+| `status` | `varchar(20)` | `IN_PROGRESS` (default) or `COMPLETED` |
+| `locked_until` | `timestamptz` | the lease: `now() + 60 s` when claimed; `now()` when released |
+| `expires_at` | `timestamptz` | `now() + 24 h` when claimed; `> created_at` |
+| `response_status` | `integer` | NULL or `BETWEEN 200 AND 599` |
+| `response_body` | `jsonb` | the stored response (SQL NULL while `IN_PROGRESS`) |
+| `completed_at` | `timestamptz` | set on completion |
+| `created_at`, `updated_at` | `timestamptz` | `now()` |
+
+- `uq_idempotency_keys_user_method_route_key UNIQUE (user_id, method,
+  route_template, idempotency_key)`: one claim per key, scoped to the user,
+  the method and the route.
+- `ck_idempotency_keys_status_response`: `IN_PROGRESS` has no
+  `response_status`, `response_body` or `completed_at`; `COMPLETED` has a
+  `response_status` and a `completed_at`.
+- Index `ix_idempotency_keys_user_id_expires_at (user_id, expires_at)`.
+- **Guard trigger** `trg_idempotency_keys_guard_update` (`BEFORE UPDATE FOR
+  EACH ROW`) runs `app.trg_guard_idempotency_key_update()` (plpgsql, owner
+  `fde_migrator`, `SECURITY INVOKER`, `SET search_path = ''`, `EXECUTE`
+  revoked from `PUBLIC`). It raises SQLSTATE **`FDE03`** when the old row is
+  `COMPLETED` and unexpired (`OLD.expires_at > now()`: a stored response can
+  never be overwritten), and when an `IN_PROGRESS → COMPLETED` update changes
+  the `claim_token` (a completion must keep the token it was claimed with).
+  The trigger binds every role, the bootstrap superuser included.
+- Rows are never deleted by the application: an expired row is re-claimed in
+  place by the next request with the same key. Purging expired rows is an
+  open item for a later milestone.
+
+### `app.audit_events` (append-only)
+
+`fde_rls_user`: **`SELECT, INSERT` only** (no `UPDATE`, no `DELETE`), so
+the application can never change or remove an event.
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id`, `user_id` | `uuid` | PK (`gen_random_uuid()`); FK `user_id → user_profiles (user_id)` |
+| `event_type` | `varchar(80)` | not blank, e.g. `transaction.voided` |
+| `entity_type` | `varchar(64)` | not blank, e.g. `transaction` |
+| `entity_id` | `uuid` | nullable |
+| `request_id` | `varchar(64)` | nullable; the request's `X-Request-ID`, truncated to 64 characters |
+| `idempotency_key` | `varchar(128)` | nullable; the request's key, if it sent one |
+| `metadata` | `jsonb` | `NOT NULL DEFAULT '{}'`; `CHECK (jsonb_typeof(metadata) = 'object')` |
+| `created_at` | `timestamptz` | `now()` (the transaction's start) |
+
+- Indexes `ix_audit_events_user_id_created_at (user_id, created_at DESC, id
+  DESC)` (the newest-first list) and
+  `ix_audit_events_user_id_event_type_created_at (user_id, event_type,
+  created_at DESC)` (the event filter).
+- An event is inserted **in the same transaction as the change it
+  describes** (`backend/app/services/audit.py`), so a rolled-back change
+  leaves no event. Each event type has a fixed entity type and a fixed set
+  of metadata keys; values are only ids, two-decimal amounts, ISO dates,
+  counts, booleans and short status codes. Notes, titles, names, file names,
+  CSV rows, tokens and secrets are never stored.
+
+| Event | Entity | Metadata keys |
+|-------|--------|---------------|
+| `transaction.created` | `transaction` | `account_id`, `category_id`, `txn_type`, `status`, `amount_inr`, `txn_date` |
+| `transaction.voided` | `transaction` | `account_id`, `txn_type`, `amount_inr`, `txn_date`, `status_to` |
+| `transfer.created` | `transfer` | `from_account_id`, `to_account_id`, `amount_inr`, `transfer_date` |
+| `transfer.voided` | `transfer` | the same plus `status_to` |
+| `snapshot.created` | `balance_snapshot` | `account_id`, `balance_inr`, `boundary_mode`, `snapshot_date` |
+| `csv_import.committed` | `csv_import_batch` | `account_id`, `total_rows`, `imported_rows`, `duplicate_rows`, `error_rows`, `skipped_rows`, `status_to` |
+| `occurrence.settled_with_txn` | `scheduled_occurrence` | `account_id`, `transaction_id`, `expected_amount_inr`, `status_from`, `status_to` |
+| `occurrence.settled_manual` | `scheduled_occurrence` | `account_id`, `expected_amount_inr`, `settled_amount_inr`, `settled_date`, `status_from`, `status_to` |
+| `occurrence.skipped` | `scheduled_occurrence` | `account_id`, `expected_amount_inr`, `status_from`, `status_to` |
+| `savings_goal.created` | `savings_goal` | `target_amount_inr`, `target_date`, `dedicated_account_id` |
+| `savings_goal.archived` | `savings_goal` | `is_archived_from`, `is_archived_to` (only on a real transition) |
+| `savings_allocation.created` | `savings_allocation` | `goal_id`, `source_account_id`, `allocation_mode`, `amount_inr`, `allocation_date`, `status` |
+| `purchase_scenario.created` | `purchase_scenario` | `purchase_amount_inr`, `target_date`, `horizon_days`, `emi_mode` |
+| `purchase_scenario.archived` | `purchase_scenario` | `is_archived_from`, `is_archived_to` (only on a real transition) |
+
+### Deviations from the brief's literal DDL (Milestone 10)
+
+1. **FK column.** As in every earlier revision, the FKs reference
+   `app.user_profiles (user_id)`, the profile key.
+2. **`request_id` is `varchar(64)`** as specified, but a client may send an
+   `X-Request-ID` of up to 128 characters (Milestone 1); the event keeps its
+   first 64.
+3. **`status` is `varchar(20)`** (the brief gives no width).
+4. **`response_body` may be NULL on a `COMPLETED` row** (a response without
+   a body); every wired route returns one, so stored rows always have one.
+
 ## Planned entities (later milestones)
 
-Alerts, idempotency keys, the deletion queue and others: *pending
+Alerts, the deletion queue and others: *pending
 transcription from frozen v1.3*. All will live in schema `app`
 (`Base.metadata` is pinned to `schema="app"` with a fixed naming convention).
