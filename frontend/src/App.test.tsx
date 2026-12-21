@@ -112,6 +112,8 @@ describe('App authentication shell', () => {
             ? jsonResponse(200, alertsResponse())
             : url.includes('/audit-events')
             ? jsonResponse(200, auditEventsPage())
+            : url.includes('/me/deletion')
+            ? jsonResponse(200, { deletion_request: null })
             : url.includes('/accounts') ||
               url.includes('/categories') ||
               url.includes('/transactions') ||
@@ -243,6 +245,29 @@ describe('App authentication shell', () => {
     expect(await screen.findAllByTestId('activity-event')).toHaveLength(3);
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/audit-events?limit=25&offset=0',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('opens Account & Privacy fifth, after Activity, with the delete-account form', async () => {
+    const fetchMock = routedFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.slice(0, 5).map((tab) => tab.textContent)).toEqual([
+      'Overview',
+      'Simulator',
+      'Alerts',
+      'Activity',
+      'Account & Privacy',
+    ]);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Account & Privacy' }));
+    expect(await screen.findByRole('heading', { name: 'Account & Privacy' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Delete account' })).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/me/deletion',
       expect.objectContaining({ method: 'GET' }),
     );
   });

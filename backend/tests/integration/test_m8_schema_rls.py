@@ -33,7 +33,7 @@ NO_PRIVILEGE_ROLES = (
     "fde_api_role",
     "fde_deletion_worker",
     "fde_deletion_operator",
-    "fde_deletion_executor",
+    # fde_deletion_executor: SELECT, DELETE since Milestone 11 (test_m11_schema_rls.py).
     "fde_integrity_validator",
     "anon",
     "authenticated",
@@ -143,6 +143,8 @@ def test_policy_is_fail_closed(admin_conn: Connection) -> None:
         text(
             "SELECT policyname, permissive, roles::text[] AS roles, cmd, qual, with_check "
             "FROM pg_policies WHERE schemaname = 'app' AND tablename = :t"
+            # The purge executor's policies (Milestone 11) are checked in test_m11_schema_rls.py.
+            " AND policyname NOT LIKE '%\\_deletion\\_executor'"
         ),
         {"t": TABLE},
     ).all()

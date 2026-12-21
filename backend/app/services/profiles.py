@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.models.user_profile import UserProfile
+from app.repositories.account_deletion_requests import AccountDeletionRequestRepository
 from app.repositories.user_profiles import UserProfileRepository
 
 ACCOUNT_DELETION_IN_PROGRESS = "ACCOUNT_DELETION_IN_PROGRESS"
@@ -35,6 +36,7 @@ def account_deletion_in_progress() -> AppError:
 class ProfileService:
     def __init__(self, session: Session) -> None:
         self._profiles = UserProfileRepository(session)
+        self._deletions = AccountDeletionRequestRepository(session)
 
     def get_or_provision(self, user_id: UUID) -> UserProfile:
         self._profiles.insert_if_absent(user_id)
@@ -44,7 +46,14 @@ class ProfileService:
         return profile
 
     def get_active_profile(self, user_id: UUID) -> UserProfile:
-        """Provision if needed, then enforce the account-deletion lockout."""
+        """Enforce the account-deletion lockout, then provision if needed.
+
+        Any ``app.account_deletion_requests`` row (active or ``COMPLETED``)
+        locks the account. It is checked *before* provisioning, so a still-valid
+        token of a purged user can never re-create an empty profile.
+        """
+        if self._deletions.exists_for_user(user_id):
+            raise account_deletion_in_progress()
         profile = self.get_or_provision(user_id)
         if profile.deletion_requested_at is not None:
             raise account_deletion_in_progress()

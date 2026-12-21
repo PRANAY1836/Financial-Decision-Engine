@@ -22,8 +22,9 @@ carries an `X-Request-ID` header. A valid client-supplied value (8–128 chars o
 | HTTP | `code` | When |
 |------|--------|------|
 | 401 | `UNAUTHORIZED` | Missing, malformed, expired, tampered, wrong-`iss`, wrong-`aud`, non-UUID-`sub` or unsupported-`alg` token. Sends `WWW-Authenticate: Bearer` |
-| 403 | `ACCOUNT_DELETION_IN_PROGRESS` | The caller's `deletion_requested_at` is set (every authenticated route) |
+| 403 | `ACCOUNT_DELETION_IN_PROGRESS` | The caller has an account-deletion request (any status, `COMPLETED` included) or `deletion_requested_at` is set: every authenticated route except `GET /api/v1/me/deletion` (Milestone 11) |
 | 404 | `NOT_FOUND` | Unknown route; also an account or category id that does not exist, belongs to another user, or is not a UUID. Another user's resource is **never** a 403 |
+| 409 | `DELETION_ALREADY_REQUESTED` | `POST /api/v1/me/deletion` while a request is active (Milestone 11) |
 | 409 | `ACCOUNT_NAME_CONFLICT` | An active account with the same name (case-insensitive) exists |
 | 409 | `CATEGORY_NAME_CONFLICT` | An active category of the same kind with the same name (case-insensitive) exists |
 | 409 | `ACCOUNT_ARCHIVED` | Recording a snapshot on an archived account |
@@ -979,3 +980,85 @@ before paging. Item: `{id, event_type, entity_type, entity_id, request_id,
 idempotency_key, metadata, created_at}`; `created_at` is UTC (`...Z`),
 `metadata` a flat object whose values are strings (ids, ISO dates,
 two-decimal amounts, status codes), integers (counts), booleans or `null`.
+
+## Account deletion (Milestone 11)
+
+Three-step deletion per [ADR-0009](decisions/ADR-0009.md); the table, state
+machine and routines are in
+[DATA_MODEL.md](DATA_MODEL.md#milestone-11-table-revision-0009_account_deletion_requests).
+The API only records the request. Neither route depends on the active-profile
+check, and neither takes an `Idempotency-Key` (a repeat is already a 409).
+
+**Lockout.** `get_active_profile` first looks for *any* row of the caller in
+`app.account_deletion_requests` (inside the caller's RLS transaction). If one
+exists, every protected route (including the keyed writes of Milestone 10,
+before a key is claimed) answers **403 `ACCOUNT_DELETION_IN_PROGRESS`**, and
+no profile is provisioned, so a still-valid token of a purged user cannot
+re-create an empty account. Only `GET /api/v1/me/deletion` keeps working.
+
+### `POST /api/v1/me/deletion`
+
+Body (`extra="forbid"`): `{"confirm_phrase": "DELETE"}`, exactly that
+string (case-sensitive, no spaces).
+
+| Status | When |
+|--------|------|
+| **202** | A `PENDING_AUTH_DELETION` request was created (and `user_profiles.deletion_requested_at` set if the profile exists). Body as in `GET` below |
+| 401 | Missing or invalid token |
+| 403 `ACCOUNT_DELETION_IN_PROGRESS` | The account is already deleted (`COMPLETED`) |
+| 409 `DELETION_ALREADY_REQUESTED` | A request is already `PENDING_AUTH_DELETION`, `AUTH_DELETED` or `FAILED` (also when two requests race: the partial unique index decides) |
+| 422 `VALIDATION_ERROR` | No body, a wrong phrase or an unknown field |
+
+### `GET /api/v1/me/deletion`
+
+**200**: `{"deletion_request": null}` when deletion was never requested,
+otherwise the latest request:
+
+```json
+{
+  "deletion_request": {
+    "id": "6f1c…",
+    "status": "AUTH_DELETED",
+    "requested_at": "2026-12-21T10:00:00Z",
+    "auth_deleted_at": "2026-12-21T10:00:05Z",
+    "completed_at": null,
+    "failed_at": null,
+    "failure_stage": null,
+    "attempt_count": 1
+  }
+}
+```
+
+`status` is `PENDING_AUTH_DELETION`, `AUTH_DELETED`, `FAILED` or `COMPLETED`;
+timestamps are UTC (`...Z`). `last_error`, `operator_reason`, the requeue
+fields and the lease are **never** returned. Errors: 401 only.
+
+### Deletion worker (`backend/app/workers/account_deletion.py`)
+
+Not an HTTP API: a separate process, `uv run python -m
+app.workers.account_deletion [--once]`.
+
+| Setting | Use |
+|---------|-----|
+| `WORKER_DATABASE_URL` | `fde_deletion_worker` (no table privileges; `EXECUTE` on the three worker routines only) |
+| `SUPABASE_URL` | `DELETE {SUPABASE_URL}/auth/v1/admin/users/{user_id}` |
+| `SUPABASE_SERVICE_ROLE_KEY` | sent as `apikey` and `Authorization: Bearer`; read only by `WorkerSettings`, never by the API's `Settings` |
+| `DELETION_WORKER_LEASE_SECONDS` | 60 (10–3600) |
+| `DELETION_WORKER_POLL_SECONDS` | 10 (1–3600) |
+
+Each job runs in short transactions: **Step 1** `claim_deletion_job` commits
+the lease; **Step 2** (for `PENDING_AUTH_DELETION`) calls the Auth admin
+delete outside any transaction, then `record_auth_deletion_result` with the
+HTTP status (`200`/`204`/`404` → `AUTH_DELETED`; any other status, a transport
+error or a client exception → `FAILED`), passing at most a short error code
+from the response body (never the body itself); **Step 3** (for
+`AUTH_DELETED`, claimed again at once) calls `execute_user_purge`: `COMPLETED`,
+or `AUTH_DELETED` with a backoff for a direct Step 3 retry. A lost lease or a
+database error is logged with its SQLSTATE only; the job becomes claimable
+again when the lease expires. Logs never contain tokens, keys or URLs.
+
+**Operator requeue** (`OPERATOR_DATABASE_URL`, `fde_deletion_operator`):
+`SELECT app.requeue_failed_deletion(<request id>, '<reason, 10+ characters>')`
+moves a `FAILED` request back to `PENDING_AUTH_DELETION` at most 3 times, at
+least 5 minutes after the failure.
+

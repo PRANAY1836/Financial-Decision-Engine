@@ -148,6 +148,8 @@ jobs:
         run: |
           set -euo pipefail
           migrate() { bash infra/postgres/run-migrations.sh "$@"; }
+          migrate downgrade 0008_idempotency_and_audit_events
+          migrate upgrade head
           migrate downgrade 0007_purchase_scenarios
           migrate upgrade head
           migrate downgrade 0006_savings_goals_and_csv_import
@@ -166,11 +168,15 @@ jobs:
           migrate upgrade head
           migrate current
           head="$(psql -X -At -d "$POSTGRES_DB" -c "SELECT version_num FROM app.alembic_version")"
-          test "$head" = "0008_idempotency_and_audit_events"
-          # Fail closed: the temporary membership must never outlive a run.
+          test "$head" = "0009_account_deletion_requests"
+          # Fail closed: the temporary memberships must never outlive a run.
           lingering="$(psql -X -At -d "$POSTGRES_DB" -c \
-            "SELECT count(*) FROM pg_auth_members WHERE roleid = 'fde_integrity_validator'::regrole AND member = 'fde_migrator'::regrole")"
+            "SELECT count(*) FROM pg_auth_members WHERE roleid IN ('fde_integrity_validator'::regrole, 'fde_deletion_executor'::regrole) AND member = 'fde_migrator'::regrole")"
           test "$lingering" = "0"
+          # The four account-deletion routines are owned by fde_deletion_executor.
+          routines="$(psql -X -At -d "$POSTGRES_DB" -c \
+            "SELECT count(*) FROM pg_proc WHERE pronamespace = 'app'::regnamespace AND proowner = 'fde_deletion_executor'::regrole AND prosecdef")"
+          test "$routines" = "4"
 
       - name: Database logs on failure
         if: failure()

@@ -1,16 +1,23 @@
 import { useAuth } from '../auth/authContext.ts';
 import type { SessionProblem } from '../lib/apiErrors.ts';
+import { DeletionStatusCard } from './DeletionStatusCard.tsx';
 
 export function SessionNotice({ problem }: { problem: Exclude<SessionProblem, null> }) {
-  const { signOut } = useAuth();
+  const { session, signOut } = useAuth();
   if (problem === 'locked') {
     return (
-      <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-900">
-        <p className="font-medium">Account deletion in progress</p>
-        <p className="mt-1 text-sm">
-          This account has been scheduled for deletion and can no longer be used.
-        </p>
-        <p className="mt-1 font-mono text-xs">ACCOUNT_DELETION_IN_PROGRESS</p>
+      <div className="space-y-3">
+        <div
+          role="alert"
+          className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-900"
+        >
+          <p className="font-medium">Account deletion in progress</p>
+          <p className="mt-1 text-sm">
+            This account has been scheduled for deletion and can no longer be used.
+          </p>
+          <p className="mt-1 font-mono text-xs">ACCOUNT_DELETION_IN_PROGRESS</p>
+        </div>
+        {session ? <DeletionStatusCard accessToken={session.accessToken} /> : null}
       </div>
     );
   }

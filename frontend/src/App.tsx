@@ -3,6 +3,7 @@ import { useAuth } from './auth/authContext.ts';
 import { getDefaultAuthGateway, type AuthGateway } from './auth/gateway.ts';
 import { useState } from 'react';
 
+import { AccountPanel } from './components/AccountPanel.tsx';
 import { AccountsPanel } from './components/AccountsPanel.tsx';
 import { ActivityPanel } from './components/ActivityPanel.tsx';
 import { AlertsPanel } from './components/AlertsPanel.tsx';
@@ -26,6 +27,7 @@ const TABS = [
   { id: 'simulator', label: 'Simulator' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'activity', label: 'Activity' },
+  { id: 'account', label: 'Account & Privacy' },
   { id: 'accounts', label: 'Accounts & Balances' },
   { id: 'transactions', label: 'Transactions' },
   { id: 'budgets', label: 'Budgets' },
@@ -68,6 +70,7 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
         {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
         {tab === 'alerts' ? <AlertsPanel accessToken={accessToken} /> : null}
         {tab === 'activity' ? <ActivityPanel accessToken={accessToken} /> : null}
+        {tab === 'account' ? <AccountPanel accessToken={accessToken} /> : null}
         {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
         {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
         {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}

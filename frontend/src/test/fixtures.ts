@@ -1,5 +1,6 @@
 import type {
   AuditEvent,
+  DeletionRequest,
   AuditEventsPage,
   Account,
   AlertCategory,
@@ -887,4 +888,20 @@ export const IMPORT_EVENT = auditEvent({
 export function auditEventsPage(overrides: Partial<AuditEventsPage> = {}): AuditEventsPage {
   const items = overrides.items ?? [IMPORT_EVENT, VOID_EVENT, auditEvent()];
   return { items, total_count: items.length, limit: 25, offset: 0, ...overrides };
+}
+
+// --- Milestone 11: account deletion ---------------------------------------------------------
+
+export function deletionRequest(overrides: Partial<DeletionRequest> = {}): DeletionRequest {
+  return {
+    id: 'del-1',
+    status: 'PENDING_AUTH_DELETION',
+    requested_at: '2026-12-21T10:00:00Z',
+    auth_deleted_at: null,
+    completed_at: null,
+    failed_at: null,
+    failure_stage: null,
+    attempt_count: 0,
+    ...overrides,
+  };
 }

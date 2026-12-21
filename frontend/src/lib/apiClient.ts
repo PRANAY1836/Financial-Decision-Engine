@@ -2625,3 +2625,97 @@ export async function fetchAuditEvents(
   const body = await apiRequest(path, { accessToken, ...(signal ? { signal } : {}) });
   return requireShape(body, isAuditEventsPage, 'Audit events');
 }
+
+// ---------------------------------------------------------------------------
+// Account deletion (Milestone 11; ADR-0009)
+// ---------------------------------------------------------------------------
+
+export const DELETION_STATUSES = [
+  'PENDING_AUTH_DELETION',
+  'AUTH_DELETED',
+  'FAILED',
+  'COMPLETED',
+] as const;
+export type DeletionStatus = (typeof DELETION_STATUSES)[number];
+export type DeletionFailureStage = 'AUTH_DELETE' | 'DB_PURGE';
+export const DELETION_CONFIRM_PHRASE = 'DELETE';
+export const DELETION_ALREADY_REQUESTED = 'DELETION_ALREADY_REQUESTED';
+
+/** The caller's latest deletion request; internal fields (errors, leases) are never sent. */
+export interface DeletionRequest {
+  id: string;
+  status: DeletionStatus;
+  requested_at: string;
+  auth_deleted_at: string | null;
+  completed_at: string | null;
+  failed_at: string | null;
+  failure_stage: DeletionFailureStage | null;
+  attempt_count: number;
+}
+
+const isNullableUtcTimestamp = (value: unknown): value is string | null =>
+  value === null || isUtcTimestamp(value);
+
+function isDeletionRequest(value: unknown): value is DeletionRequest {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.status === 'string' &&
+    (DELETION_STATUSES as readonly string[]).includes(value.status) &&
+    isUtcTimestamp(value.requested_at) &&
+    isNullableUtcTimestamp(value.auth_deleted_at) &&
+    isNullableUtcTimestamp(value.completed_at) &&
+    isNullableUtcTimestamp(value.failed_at) &&
+    (value.failure_stage === null ||
+      value.failure_stage === 'AUTH_DELETE' ||
+      value.failure_stage === 'DB_PURGE') &&
+    isCount(value.attempt_count)
+  );
+}
+
+interface DeletionStatusResponse {
+  deletion_request: DeletionRequest | null;
+}
+
+function isDeletionStatusResponse(value: unknown): value is DeletionStatusResponse {
+  return (
+    isRecord(value) &&
+    'deletion_request' in value &&
+    (value.deletion_request === null || isDeletionRequest(value.deletion_request))
+  );
+}
+
+/**
+ * POST /me/deletion: request permanent deletion (202). Works only once per account:
+ * 409 DELETION_ALREADY_REQUESTED afterwards. Every other route then answers
+ * 403 ACCOUNT_DELETION_IN_PROGRESS; only `fetchDeletionStatus` keeps working.
+ */
+export async function requestAccountDeletion(accessToken: string): Promise<DeletionRequest> {
+  const body = await apiRequest('/me/deletion', {
+    method: 'POST',
+    accessToken,
+    body: { confirm_phrase: DELETION_CONFIRM_PHRASE },
+  });
+  const parsed = requireShape(body, isDeletionStatusResponse, 'Account deletion');
+  if (parsed.deletion_request === null) {
+    throw new ApiError(
+      200,
+      'INVALID_RESPONSE',
+      'Account deletion response had an unexpected shape.',
+      null,
+    );
+  }
+  return parsed.deletion_request;
+}
+
+/** GET /me/deletion: the latest request, or `null` when deletion was never requested. */
+export async function fetchDeletionStatus(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<DeletionRequest | null> {
+  const body = await apiRequest('/me/deletion', { accessToken, ...(signal ? { signal } : {}) });
+  return requireShape(body, isDeletionStatusResponse, 'Account deletion status').deletion_request;
+}

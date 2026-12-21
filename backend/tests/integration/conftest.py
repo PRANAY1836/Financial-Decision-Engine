@@ -70,6 +70,9 @@ def clean_profiles(db_env: dict[str, str], migrated: None) -> Iterator[None]:
     def truncate() -> None:
         for admin in connect(db_env["TEST_ADMIN_DATABASE_URL"]):
             admin.execute(text("TRUNCATE app.user_profiles CASCADE"))
+            # Deletion requests have no FK to profiles (they outlive the purge).
+            if admin.execute(text("SELECT to_regclass('app.account_deletion_requests')")).scalar():
+                admin.execute(text("TRUNCATE app.account_deletion_requests"))
             admin.commit()
 
     truncate()

@@ -1,8 +1,9 @@
-"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline .. M8 purchase scenarios).
+"""Alembic runs as fde_migrator into app.alembic_version (M1 baseline .. M11 account deletion).
 
 Every upgrade and downgrade goes through infra/postgres/run-migrations.sh, like
 CI: revision 0004 needs the wrapper's temporary fde_integrity_validator
-membership, which the wrapper always revokes again.
+membership and revision 0009 its temporary fde_deletion_executor membership,
+which the wrapper always revokes again.
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from tests.integration.migrations import migrate, run_migrations, wrapper_log
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-HEAD = "0008_idempotency_and_audit_events"
+HEAD = "0009_account_deletion_requests"
+M10 = "0008_idempotency_and_audit_events"
 M8 = "0007_purchase_scenarios"
 M6 = "0006_savings_goals_and_csv_import"
 M5 = "0005_budgets_recurring_occurrences"
@@ -45,7 +47,9 @@ HEAD_TABLES = {
     "purchase_scenarios": "fde_migrator",
     "idempotency_keys": "fde_migrator",
     "audit_events": "fde_migrator",
+    "account_deletion_requests": "fde_migrator",
 }
+M11_ONLY_TABLES = {"account_deletion_requests"}
 M10_ONLY_TABLES = {"idempotency_keys", "audit_events"}
 M8_ONLY_TABLES = {"purchase_scenarios"}
 M6_ONLY_TABLES = {
@@ -55,7 +59,8 @@ M6_ONLY_TABLES = {
     "csv_import_rows",
 }
 M5_ONLY_TABLES = {"budgets", "recurring_rules", "scheduled_occurrences"}
-M8_TABLES = {name: owner for name, owner in HEAD_TABLES.items() if name not in M10_ONLY_TABLES}
+M10_TABLES = {name: owner for name, owner in HEAD_TABLES.items() if name not in M11_ONLY_TABLES}
+M8_TABLES = {name: owner for name, owner in M10_TABLES.items() if name not in M10_ONLY_TABLES}
 M6_TABLES = {name: owner for name, owner in M8_TABLES.items() if name not in M8_ONLY_TABLES}
 M5_TABLES = {name: owner for name, owner in M6_TABLES.items() if name not in M6_ONLY_TABLES}
 M4_TABLES = {name: owner for name, owner in M5_TABLES.items() if name not in M5_ONLY_TABLES}
@@ -139,10 +144,12 @@ def _has_import_batch_column(conn: Connection) -> bool:
 
 
 def _validator_memberships(conn: Connection) -> int:
+    """fde_migrator's memberships in either routine-owning role (always 0 at rest)."""
     count = conn.execute(
         text(
             "SELECT count(*) FROM pg_catalog.pg_auth_members am "
-            "WHERE am.roleid = 'fde_integrity_validator'::regrole "
+            "WHERE am.roleid IN ('fde_integrity_validator'::regrole, "
+            "'fde_deletion_executor'::regrole) "
             "AND am.member = 'fde_migrator'::regrole"
         )
     ).scalar_one()
@@ -155,11 +162,17 @@ def _assert_head(conn: Connection) -> None:
     assert _versions(conn) == [HEAD]
     assert _app_tables(conn) == HEAD_TABLES
     # 1 (profiles) + 3 (M3) + 3 owner + 2 validator read policies (M4) + 3 (M5) + 4 (M6)
-    # + 1 (M8) + 2 (M10).
-    assert _policies(conn) == 19
+    # + 1 (M8) + 2 (M10) + 3 on account_deletion_requests and 17 executor policies (M11).
+    assert _policies(conn) == 39
     assert _forced_rls_tables(conn) == set(HEAD_TABLES) - {"alembic_version"}
     assert _has_import_batch_column(conn)
     assert _app_functions(conn) == [
+        "claim_deletion_job",
+        "execute_user_purge",
+        "record_auth_deletion_result",
+        "requeue_failed_deletion",
+        "sanitize_deletion_error",
+        "trg_guard_account_deletion_transition",
         "trg_guard_idempotency_key_update",
         "trg_reject_future_snapshot_boundary",
         "trg_verify_transfer_balance",
@@ -176,6 +189,30 @@ def _assert_head(conn: Connection) -> None:
     assert _public_relations(conn) == 0
     assert _validator_memberships(conn) == 0
     conn.rollback()  # never hold catalog/version-table locks across a migration
+
+
+def _assert_m10(conn: Connection) -> None:
+    conn.rollback()
+    assert _versions(conn) == [M10]
+    assert _app_tables(conn) == M10_TABLES
+    assert _policies(conn) == 19
+    assert _forced_rls_tables(conn) == set(M10_TABLES) - {"alembic_version"}
+    assert _app_functions(conn) == [
+        "trg_guard_idempotency_key_update",
+        "trg_reject_future_snapshot_boundary",
+        "trg_verify_transfer_balance",
+    ]
+    # Downgrading 0009 removes every executor policy and grant on the user tables.
+    executor_grants = conn.execute(
+        text(
+            "SELECT count(*) FROM information_schema.role_table_grants "
+            "WHERE table_schema = 'app' AND grantee = 'fde_deletion_executor'"
+        )
+    ).scalar_one()
+    assert executor_grants == 0
+    assert _public_relations(conn) == 0
+    assert _validator_memberships(conn) == 0
+    conn.rollback()
 
 
 def _assert_m8(conn: Connection) -> None:
@@ -257,9 +294,10 @@ def test_upgrade_downgrade_upgrade_round_trip(
     migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    # 0008 -> 0007 (Milestone 10 alone), -> 0006 (8-10), -> 0005 (6-10), -> 0004 (5-10);
-    # back to head after each.
+    # 0009 -> 0008 (Milestone 11 alone), -> 0007 (10-11), -> 0006 (8-11), -> 0005 (6-11),
+    # -> 0004 (5-11); back to head after each.
     for revision, assert_state in (
+        (M10, _assert_m10),
         (M8, _assert_m8),
         (M6, _assert_m6),
         (M5, _assert_m5),
@@ -283,7 +321,17 @@ def test_upgrade_downgrade_upgrade_round_trip(
     migrate(db_env, "upgrade", "head")
     _assert_head(migrator_conn)
 
-    # Milestones 3-10: back to Milestone 2 and forward again.
+    # Milestone 11: without the wrapper's temporary membership, fde_migrator
+    # cannot switch to fde_deletion_executor either, so 0009 is rolled back.
+    migrate(db_env, "downgrade", M10)
+    _assert_m10(migrator_conn)
+    with pytest.raises(DBAPIError, match="permission denied to set role"):
+        command.upgrade(alembic_config, "head")
+    _assert_m10(migrator_conn)
+    migrate(db_env, "upgrade", "head")
+    _assert_head(migrator_conn)
+
+    # Milestones 3-11: back to Milestone 2 and forward again.
     migrate(db_env, "downgrade", M2)
     migrator_conn.rollback()
     assert _versions(migrator_conn) == [M2]

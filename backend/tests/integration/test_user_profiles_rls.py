@@ -27,7 +27,7 @@ NON_RLS_ROLES = (
     "fde_api_role",
     "fde_deletion_worker",
     "fde_deletion_operator",
-    "fde_deletion_executor",
+    # fde_deletion_executor: SELECT, DELETE since Milestone 11 (test_m11_schema_rls.py).
     "fde_integrity_validator",
     "anon",
     "authenticated",
@@ -153,6 +153,8 @@ def test_single_owner_isolation_policy_for_rls_user(migrator_conn: Connection) -
         text(
             "SELECT policyname, permissive, roles::text[] AS roles, cmd, qual, with_check "
             "FROM pg_catalog.pg_policies WHERE schemaname = 'app' AND tablename = 'user_profiles'"
+            # The purge executor's policies (Milestone 11) are checked in test_m11_schema_rls.py.
+            " AND policyname NOT LIKE '%\\_deletion\\_executor'"
         )
     ).all()
     assert [tuple(r) for r in rows] == [
@@ -174,6 +176,7 @@ def test_only_rls_user_has_table_privileges_and_no_delete(migrator_conn: Connect
             "AS grantee, a.privilege_type "
             "FROM pg_catalog.pg_class c, aclexplode(c.relacl) a "
             "WHERE c.oid = 'app.user_profiles'::regclass AND a.grantee <> c.relowner"
+            " AND a.grantee <> 'fde_deletion_executor'::regrole"
         )
     ).all()
     assert sorted((r.grantee, r.privilege_type) for r in rows) == [

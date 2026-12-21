@@ -24,8 +24,10 @@
   `fde_migrator`, M3) and `app.trg_verify_transfer_balance()` (owned by
   **`fde_integrity_validator`**, M4). Milestones 5 to 8 add none.
 - Schema `public` holds no relations.
-- No alert, idempotency-key, audit-event or deletion-queue tables exist yet
-  (later milestones).
+- Milestone 10 adds `app.idempotency_keys` and `app.audit_events`; Milestone 11
+  adds `app.account_deletion_requests` (table 18 of 18) and the four
+  `fde_deletion_executor`-owned deletion routines (see the Milestone 11
+  section below). Alerts (Milestone 9) are computed on read and have no table.
 - Revision `0003` widens `app.alembic_version.version_num` from Alembic's
   default `varchar(32)` to `varchar(64)`, because its id is 34 characters long.
   The widening is conditional (skipped when already wide) and is kept on
@@ -40,10 +42,10 @@ Every role below is `NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSR
 |------|-------|----------------------------|----------------|-----------------|-------|
 | `fde_migrator` | yes | `INHERIT` | owner | owner | Alembic only |
 | `fde_api_role` | yes | **`NOINHERIT`** | **no** (only after `SET LOCAL ROLE fde_rls_user`) | no | Runtime pool; member of `fde_rls_user` `WITH INHERIT FALSE, SET TRUE` |
-| `fde_deletion_worker` | yes | **`NOINHERIT`** | yes | no | No table privileges |
-| `fde_deletion_operator` | yes | **`NOINHERIT`** | yes | no | No table privileges |
+| `fde_deletion_worker` | yes | **`NOINHERIT`** | yes | no | No table privileges. **M11:** `EXECUTE` on `app.claim_deletion_job`, `app.record_auth_deletion_result` and `app.execute_user_purge` only |
+| `fde_deletion_operator` | yes | **`NOINHERIT`** | yes | no | No table privileges. **M11:** `EXECUTE` on `app.requeue_failed_deletion` only |
 | `fde_rls_user` | no | `INHERIT` (PostgreSQL default, not changed) | yes | no | No password |
-| `fde_deletion_executor` | no | `INHERIT` (default, not changed) | yes | no | No password |
+| `fde_deletion_executor` | no | `INHERIT` (default, not changed) | yes | no (only inside revision `0009`, revoked by the wrapper) | No password, no members. **M11:** owns the four deletion routines; `SELECT, UPDATE` on `app.account_deletion_requests` and `SELECT, DELETE` on the 17 user-owned tables, each through its own RLS policy |
 | `fde_integrity_validator` | no | `INHERIT` (default, not changed) | yes | no (only inside revision `0004`, revoked before it commits) | No password. **M4:** owns `app.trg_verify_transfer_balance()`; `SELECT` on `app.transfers` and `app.transactions` only, through its own RLS SELECT policies |
 | `anon`, `authenticated` | no | `INHERIT` (default, not changed) | **revoked** | no | Supabase parity; no password |
 | `PUBLIC` | n/a | n/a | **revoked** | no | |
@@ -109,9 +111,10 @@ authenticated API call (`INSERT ... ON CONFLICT (user_id) DO NOTHING`, then
 - `REVOKE ALL ON app.user_profiles FROM PUBLIC, anon, authenticated`.
 - `GRANT SELECT, INSERT, UPDATE ON app.user_profiles TO fde_rls_user`.
   There is **no `DELETE`** for any application role.
-- `fde_api_role`, `fde_deletion_worker`, `fde_deletion_operator`,
-  `fde_deletion_executor` and `fde_integrity_validator` have **no** direct
-  or effective privilege on the table.
+- `fde_api_role`, `fde_deletion_worker`, `fde_deletion_operator` and
+  `fde_integrity_validator` have **no** direct or effective privilege on the
+  table. Since Milestone 11, `fde_deletion_executor` has `SELECT, DELETE`
+  (only for the account being purged; see the Milestone 11 section).
 
 ### Row-level security (fail-closed)
 
@@ -125,8 +128,8 @@ authenticated API call (`INSERT ... ON CONFLICT (user_id) DO NOTHING`, then
 - `FORCE` also applies to the owner. `fde_migrator` has no policy, so it
   sees 0 rows and cannot change any row. Out-of-band changes (for example
   setting `deletion_requested_at` in tests) need a role that bypasses RLS.
-  Today that is only the test-only bootstrap superuser. The deletion pipeline
-  (Milestone 11) is expected to supply its own path.
+  Outside tests that is only the deletion pipeline (Milestone 11), whose
+  `SECURITY DEFINER` routines act in the owner's context.
 
 ### Per-transaction RLS binding
 
@@ -871,8 +874,161 @@ the application can never change or remove an event.
 4. **`response_body` may be NULL on a `COMPLETED` row** (a response without
    a body); every wired route returns one, so stored rows always have one.
 
+## Milestone 11 table (revision `0009_account_deletion_requests`)
+
+Revision `0009_account_deletion_requests` (revises
+`0008_idempotency_and_audit_events`) adds **application table 18 of 18**, its
+state-machine trigger and the four routines of the three-step deletion
+pipeline ([ADR-0009](decisions/ADR-0009.md); roles per
+[ADR-0007](decisions/ADR-0007.md)). Head has **39 RLS policies** (19 + 3 on the
+new table + 17 executor policies) and nine functions in `app`. Every
+constraint, index, trigger and policy name is at most 63 bytes (asserted by
+`test_m11_schema_rls.py`).
+
+### `app.account_deletion_requests`
+
+Owned by `fde_migrator`; `REVOKE ALL` from `PUBLIC`/`anon`/`authenticated`;
+`ENABLE` + `FORCE ROW LEVEL SECURITY`.
+
+| Column | Type | Rule |
+|--------|------|------|
+| `id` | `uuid` | PK, `gen_random_uuid()` |
+| `user_id` | `uuid` | `NOT NULL`, **no foreign key** (see below) |
+| `status` | `varchar(32)` | `PENDING_AUTH_DELETION` (default), `AUTH_DELETED`, `FAILED`, `COMPLETED` |
+| `requested_at` | `timestamptz` | `now()` |
+| `auth_deleted_at` | `timestamptz` | set by Step 2; required for `AUTH_DELETED` and `COMPLETED` |
+| `completed_at` | `timestamptz` | set exactly when `COMPLETED` |
+| `failed_at`, `failure_stage` | `timestamptz`, `varchar(32)` | both set exactly when `FAILED`; stage `AUTH_DELETE` or `DB_PURGE` |
+| `last_error` | `text` | sanitized summary, at most 500 characters (the routines store at most 200) |
+| `attempt_count` | `integer` | `>= 0`, `+1` per claim |
+| `requeue_count` | `integer` | `0..3` |
+| `operator_reason` | `text` | NULL or 10–500 characters after trimming |
+| `requeued_at` | `timestamptz` | set exactly when `requeue_count > 0` |
+| `next_attempt_at` | `timestamptz` | `now()`; the claim's due time and the Step 3 backoff |
+| `lease_token`, `lease_expires_at` | `uuid`, `timestamptz` | both set or both NULL; NULL on a `COMPLETED` row |
+| `created_at`, `updated_at` | `timestamptz` | `now()`; the trigger sets `updated_at` on every update |
+
+Indexes: `uq_account_deletion_requests_active_user` (**partial unique** on
+`user_id` where `status IN ('PENDING_AUTH_DELETION', 'AUTH_DELETED',
+'FAILED')`: at most one active request per user),
+`ix_account_deletion_requests_user_id_requested_at` (latest request per
+user) and `ix_account_deletion_requests_due` (`next_attempt_at` of
+claimable rows).
+
+**Why `user_id` has no foreign key.** The purge deletes the user's
+`app.user_profiles` row. A FK would either block the purge, cascade away the
+deletion record (`ON DELETE CASCADE`) or need `ON DELETE SET NULL` (which
+loses whose account it was and breaks the lockout for a still-valid token).
+`user_id` is therefore an opaque UUID: the `COMPLETED` row survives the purge
+as the permanent record that the account was deleted, keeps `403
+ACCOUNT_DELETION_IN_PROGRESS` in force for any token issued before the Auth
+user was removed, and stops the API from re-provisioning an empty profile.
+It holds no personal data beyond the UUID.
+
+**Privileges and policies.**
+
+| Role | Privileges | Policy |
+|------|------------|--------|
+| `fde_rls_user` | `SELECT, INSERT` (**no `UPDATE`, no `DELETE`**) | `account_deletion_requests_owner_read` (`FOR SELECT`, the fail-closed owner predicate); `account_deletion_requests_owner_insert` (`FOR INSERT`, owner predicate **and** a brand-new row: `status = 'PENDING_AUTH_DELETION'`, every state, error, lease and requeue column at its default) |
+| `fde_deletion_executor` | `SELECT, UPDATE` | `account_deletion_requests_deletion_executor` (`FOR ALL`, `USING (true)`): a claim must see every user's due request. The role is `NOLOGIN`, has no members and acts only through the four routines |
+| `fde_deletion_worker`, `fde_deletion_operator`, `fde_api_role`, `fde_integrity_validator`, `anon`, `authenticated`, `PUBLIC` | none | none |
+
+`fde_integrity_validator` gets **no** privilege on this table: it never reads
+it (the transfer validator checks only `transfers` and `transactions`).
+
+### State machine (`app.trg_guard_account_deletion_transition()`, SQLSTATE `FDE04`)
+
+`BEFORE UPDATE FOR EACH ROW`; owned by `fde_migrator`, `SECURITY INVOKER`,
+`SET search_path = ''`, `EXECUTE` revoked from `PUBLIC`. It runs before the
+`CHECK` constraints and for every role, the superuser included.
+
+| From | Allowed to | Forbidden (raises `FDE04 ACCOUNT_DELETION_INVALID_TRANSITION`) |
+|------|------------|-----------------------------------------------------------------|
+| `PENDING_AUTH_DELETION` | itself (lease, attempt), `AUTH_DELETED`, `FAILED` | `COMPLETED` |
+| `AUTH_DELETED` | itself (lease, attempt, Step 3 backoff), `COMPLETED` | `FAILED`, `PENDING_AUTH_DELETION` |
+| `FAILED` | `PENDING_AUTH_DELETION` (operator requeue) | `AUTH_DELETED`, `COMPLETED`, any same-status update |
+| `COMPLETED` | nothing | **any** update |
+
+`id`, `user_id` and `requested_at` can never change.
+
+### Routines (owned by `fde_deletion_executor`)
+
+All four are `SECURITY DEFINER`, `SET search_path = ''`, with `EXECUTE`
+revoked from `PUBLIC`. Routine errors use SQLSTATE **`FDE05`** with the
+message `DELETION_REQUEST_NOT_FOUND`, `DELETION_WRONG_STATUS`,
+`DELETION_LEASE_NOT_HELD`, `DELETION_INVALID_LEASE`, `DELETION_REASON_INVALID`,
+`DELETION_REQUEUE_LIMIT` or `DELETION_REQUEUE_TOO_SOON`.
+
+| Routine | `EXECUTE` | Does |
+|---------|-----------|------|
+| `app.claim_deletion_job(p_worker_lease_seconds integer DEFAULT 60)` | `fde_deletion_worker` | Picks one due row (`status IN ('PENDING_AUTH_DELETION', 'AUTH_DELETED')`, `next_attempt_at <= now()`, no lease or an expired one), oldest first, `FOR UPDATE SKIP LOCKED`; sets a fresh `lease_token`, `lease_expires_at = now() + lease`, `attempt_count + 1`; returns `(job_id, job_user_id, job_status, job_lease_token, job_lease_expires_at, job_attempt_count)` or no row. Lease 1–3600 s |
+| `app.record_auth_deletion_result(p_request_id uuid, p_lease_token uuid, p_http_status integer, p_error_summary text DEFAULT NULL)` | `fde_deletion_worker` | Needs `PENDING_AUTH_DELETION` and the live lease. HTTP `200`, `204`, `404` → `AUTH_DELETED` (`auth_deleted_at = now()`, lease and `last_error` cleared, `next_attempt_at = now()`); anything else (including NULL: no response) → `FAILED` (`failure_stage = 'AUTH_DELETE'`, `last_error` sanitized, lease cleared). Returns the new status |
+| `app.execute_user_purge(p_request_id uuid, p_lease_token uuid)` | `fde_deletion_worker` | Needs `AUTH_DELETED` and the live lease. Sets `app.current_user_id` (transaction-local) to the request's user, then in one sub-transaction deletes the user's rows from all 17 tables in FK-safe order, runs the deferred transfer validator (`FDE02`) at once (`SET CONSTRAINTS ALL IMMEDIATE`) and marks the request `COMPLETED` (`completed_at = now()`, lease cleared). On any error the sub-transaction rolls back, the request **stays `AUTH_DELETED`** (never `FAILED`) with `last_error = 'database purge failed (SQLSTATE …)'`, the lease cleared and `next_attempt_at = now() + 2^min(attempt_count, 6)` minutes, so the worker retries Step 3 directly. Returns `true` / `false` |
+| `app.requeue_failed_deletion(p_request_id uuid, p_operator_reason text)` | `fde_deletion_operator` | Needs `FAILED`, a reason of 10–500 characters after trimming, `requeue_count < 3` and `failed_at` at least 5 minutes ago. `FAILED → PENDING_AUTH_DELETION`: `requeue_count + 1`, `operator_reason` (trimmed), `requeued_at = now()`, `failed_at`/`failure_stage`/`last_error`/lease cleared, `next_attempt_at = now()` |
+
+Helper: `app.sanitize_deletion_error(text)` (`IMMUTABLE`, `SECURITY INVOKER`,
+owner `fde_migrator`, `EXECUTE` for `fde_deletion_executor` only) redacts
+bearer/API-key/password/secret/token phrases and JWT-shaped strings, replaces
+non-printable characters and keeps 200 characters. The worker also strips
+control characters before calling (a NUL byte cannot even be sent).
+
+**Purge order (FK-safe):** `csv_import_rows`, `snapshot_transaction_decisions`,
+`scheduled_occurrences`, `recurring_rules`, `planned_savings_allocations`,
+`savings_goals`, `budgets`, `transactions`, `transfers`, `csv_import_batches`,
+`balance_snapshots`, `purchase_scenarios`, `idempotency_keys`, `audit_events`,
+`categories`, `accounts`, `user_profiles`.
+
+### RLS for the executor (no `BYPASSRLS`)
+
+`init-roles.sh` refuses `BYPASSRLS` on every role, so the executor gets
+ordinary policies instead:
+
+- on each of the 17 user-owned tables, `SELECT, DELETE` and one policy
+  `<table>_deletion_executor` (`AS PERMISSIVE FOR ALL TO
+  fde_deletion_executor`, `USING` and `WITH CHECK` the same fail-closed
+  `app.current_user_id` predicate as the owner policies). Outside
+  `execute_user_purge` (which sets the context to exactly one user) the
+  executor sees and deletes nothing;
+- the deferred transfer validator runs as `fde_integrity_validator` in that
+  same owner context, so the deletion of a transfer and both its legs passes
+  `FDE02`.
+
+### Provisioning (v1.3.1 Section 1.2: migration-time role switch)
+
+Like revision `0004`: `GRANT CREATE ON SCHEMA app TO fde_deletion_executor`,
+`SET LOCAL ROLE fde_deletion_executor`, create the four routines, revoke
+`EXECUTE` from `PUBLIC` and grant it to the worker or operator as their owner,
+`RESET ROLE`, `REVOKE CREATE`. The membership that permits the switch
+(`GRANT fde_deletion_executor TO fde_migrator WITH ADMIN FALSE, INHERIT FALSE,
+SET TRUE`) exists only while `infra/postgres/run-migrations.sh` runs; its
+`EXIT` trap revokes it (`GRANTED BY` every recorded grantor) and fails closed
+unless no membership remains, the executor has no `CREATE` on `app`, and each
+routine is executor-owned, `SECURITY DEFINER` with `search_path = ''` and
+executable only by its owner plus exactly the worker or the operator. The
+downgrade needs the membership too, to drop the routines. Without the wrapper
+the upgrade fails with "permission denied to set role" and rolls back
+completely (asserted by `test_alembic.py`).
+
+### Deviations from the brief (Milestone 11)
+
+1. **`user_id` has no FK** to `user_profiles` (see above).
+2. **Insert policy is stricter than "owner isolation":** a user can only
+   insert a fresh `PENDING_AUTH_DELETION` row for themselves.
+3. **Extra consistency `CHECK`s** tie the timestamps to the status
+   (`failed_at`/`failure_stage` ⇔ `FAILED`, `completed_at` ⇔ `COMPLETED`,
+   `auth_deleted_at` for `AUTH_DELETED`/`COMPLETED`, lease columns together,
+   `requeued_at` ⇔ `requeue_count > 0`) and bound `last_error` (500) and
+   `operator_reason` (10–500).
+4. **Same-status updates of `FAILED` are forbidden** (the brief allows them
+   only for the two in-flight statuses), so a `FAILED` row changes only by an
+   operator requeue.
+5. **Step 3 failure handling lives in the routine** (a sub-transaction with
+   an exception block) rather than in the caller, so a failed purge can never
+   leave half-deleted data and the backoff is set atomically.
+6. **`failure_stage = 'DB_PURGE'`** is allowed by the `CHECK` but never
+   written: a purge failure keeps `AUTH_DELETED`.
+
 ## Planned entities (later milestones)
 
-Alerts, the deletion queue and others: *pending
-transcription from frozen v1.3*. All will live in schema `app`
+None remain from the 18 tables of frozen v1.3. All live in schema `app`
 (`Base.metadata` is pinned to `schema="app"` with a fixed naming convention).

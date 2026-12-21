@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-21 (Milestone 10 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-21 (Milestone 11 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -14,8 +14,9 @@ _Last updated: 2026-12-21 (Milestone 10 implemented and verified against Postgre
 | M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration); committed as `e3cd283`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip); committed as `dba1ca2`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`); committed as `2d09058`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0008_idempotency_and_audit_events`). Uncommitted. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M11–M12 | Not started |
+| M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0008_idempotency_and_audit_events`); committed as `4f023fd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
+| M11: Account deletion pipeline (`app.account_deletion_requests`, state machine, executor-owned routines, worker, operator requeue, UI) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0009_account_deletion_requests`). Uncommitted. Not yet verified: GitHub Actions; the worker against a real Supabase Auth admin API; the UI in a browser against a real Supabase project |
+| M12 | Not started |
 
 ## Milestone 1: what exists
 
@@ -133,6 +134,116 @@ _Last updated: 2026-12-21 (Milestone 10 implemented and verified against Postgre
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 11: what exists
+
+- **Migration wrapper** `infra/postgres/run-migrations.sh`: the v1.3.1
+  temporary-membership pattern now covers `fde_deletion_executor` as well as
+  `fde_integrity_validator` (`GRANT … TO fde_migrator WITH ADMIN FALSE,
+  INHERIT FALSE, SET TRUE` before, `EXIT`-trapped `REVOKE … GRANTED BY` after,
+  fail-closed verification of zero memberships, no `CREATE` on `app`, and the
+  owner, `SECURITY DEFINER`, `search_path` and exact `EXECUTE` grantee of each
+  deletion routine), on success and on failure.
+- **Migration `0009_account_deletion_requests`** (revises `0008`):
+  `app.account_deletion_requests` (table 18 of 18; `user_id` deliberately
+  without FK so the `COMPLETED` row survives the purge), the partial unique
+  index (one active request per user), the `BEFORE UPDATE` state-machine
+  trigger (`FDE04`), `app.sanitize_deletion_error`, and the four
+  `fde_deletion_executor`-owned `SECURITY DEFINER` routines:
+  `claim_deletion_job`, `record_auth_deletion_result`, `execute_user_purge`
+  (EXECUTE: `fde_deletion_worker` only) and `requeue_failed_deletion`
+  (EXECUTE: `fde_deletion_operator` only). `fde_rls_user` has `SELECT,
+  INSERT` only; the executor reaches the 17 user tables through owner-scoped
+  `SELECT, DELETE` policies (no `BYPASSRLS`). Head: 39 policies. See
+  [DATA_MODEL.md](DATA_MODEL.md#milestone-11-table-revision-0009_account_deletion_requests).
+- **API:** `POST /api/v1/me/deletion` (202, `{"confirm_phrase": "DELETE"}`,
+  409 `DELETION_ALREADY_REQUESTED`) and `GET /api/v1/me/deletion` (works while
+  locked). `ProfileService.get_active_profile` checks for any deletion request
+  before provisioning, so every other route answers 403
+  `ACCOUNT_DELETION_IN_PROGRESS` and a purged user is never re-provisioned.
+  See [API_CONTRACTS.md](API_CONTRACTS.md#account-deletion-milestone-11).
+- **Worker** `backend/app/workers/account_deletion.py`
+  (`python -m app.workers.account_deletion [--once]`): `WorkerSettings`
+  (`WORKER_DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`; never
+  loaded by the API), an injectable `AuthAdminClient` with the urllib-based
+  `SupabaseAuthAdminClient`, and `AccountDeletionWorker` (claim → Auth
+  delete → record → purge, each in its own short transaction).
+- **Frontend:** `requestAccountDeletion` / `fetchDeletionStatus` with
+  runtime guards in `apiClient.ts`; `deletionView.ts`; the **Account &
+  Privacy** tab (fifth, after Activity; Overview stays first and default)
+  with the permanent-deletion warning and a button enabled only once
+  `DELETE` is typed exactly; `DeletionStatusCard` (three-step checklist,
+  refreshes every 15 s while in flight), also shown under the lockout notice
+  on every panel.
+
+### Deviations and decisions (Milestone 11)
+
+1. **No FK on `account_deletion_requests.user_id`** (opaque UUID) so the
+   `COMPLETED` record survives the purge and keeps the lockout in force.
+2. **Any request, `COMPLETED` included, locks the account**, and the check
+   runs before profile provisioning (the brief names the three active
+   statuses; locking `COMPLETED` as well stops a still-valid token from
+   re-creating an empty profile).
+3. **Executor RLS without `BYPASSRLS`:** a `USING (true)` policy on the
+   request table and owner-scoped policies on the 17 user tables; the purge
+   sets `app.current_user_id` to the one user being deleted, which also
+   satisfies the deferred transfer validator (`FDE02`).
+4. **Step 3 failure handling is inside `execute_user_purge`** (a
+   sub-transaction with an exception block): the purge rolls back
+   atomically, the row stays `AUTH_DELETED` with `last_error` and an
+   exponential `next_attempt_at` (2^min(attempts, 6) minutes).
+   `failure_stage = 'DB_PURGE'` is allowed but never written.
+5. **`FAILED` rows accept no same-status update**; only the operator requeue
+   changes them.
+6. **Routine errors use SQLSTATE `FDE05`** with fixed messages; the
+   insert policy only admits a fresh `PENDING_AUTH_DELETION` row; extra
+   `CHECK`s tie timestamps to the status.
+7. **No final audit event:** `audit_events` are user-owned and purged; the
+   `COMPLETED` request row is the non-personal record of the deletion.
+8. **`fde_integrity_validator` gets no grant** on the request table (not
+   needed).
+9. **Error summaries:** the worker strips control characters (PostgreSQL
+   text cannot carry NUL) and keeps 200 characters; the routine redacts
+   token-like content again. Only a short `error_code` from a Supabase error
+   body is ever passed on.
+10. **Earlier schema tests** (M2–M10) asserted that `fde_deletion_executor`
+    had no privileges and that each table had only its owner policy; they
+    now leave out the executor, whose exact grants and policies are asserted
+    in `test_m11_schema_rls.py`.
+
+### Milestone 11 verification (2026-12-21, PostgreSQL 16.16)
+
+The throwaway server ran on `127.0.0.1:55432` with a fresh `initdb`
+(`scram-sha-256` on every `pg_hba.conf` line) and newly generated passwords,
+using the PostgreSQL 16.16 binaries kept from Milestone 4 (no new download).
+`init-roles.sh` (unchanged) completed ("bootstrap complete").
+
+| Check | Result |
+|-------|--------|
+| Server version (startup log) | `PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit` |
+| `run-migrations.sh upgrade head` (0008 → 0009) | **PASS**: post-migration "verified (no lingering membership, no CREATE on app, routine owners and EXECUTE grants)". Catalog: version `0009_account_deletion_requests`, 39 policies, 19 tables in `app` (18 application tables + `alembic_version`), 4 executor-owned routines, 0 memberships |
+| `run-migrations.sh downgrade 0008_idempotency_and_audit_events` | **PASS**: 19 policies, 18 tables, 0 executor routines, 0 memberships |
+| `run-migrations.sh upgrade head` again | **PASS**: 39 policies, 19 tables, 4 executor routines, 0 memberships |
+| `uv run ruff check .` | **PASS**: All checks passed! |
+| `uv run ruff format --check .` | **PASS**: 188 files already formatted |
+| `uv run mypy` (strict) | **PASS**: no issues found in 188 source files |
+| `uv run pytest -v` (unit + integration, real PG 16.16, run once) | **PASS**: **1507 passed** in 1131.49 s (1413 before Milestone 11, so +94: 102 new tests (`test_m11_account_deletion` 21, `test_m11_schema_rls` 57, `test_m11_deletion_api_worker` 24) minus **8 removed**, verified by comparing the test ids of the M10 and M11 runs: the `fde_deletion_executor` cases of `test_other_roles_have_no_table_privileges` (M3, M4, M5, M6, M8), `test_other_roles_have_no_effective_table_privilege` (M2 `test_user_profiles_rls`) and `test_no_privileges_for_other_roles` (M10, two tables). The executor has `SELECT, DELETE` since `0009`, so "no privileges" no longer holds; `test_m11_schema_rls.py` asserts its exact grants and policies instead. No other id was lost or added outside the M11 files; `test_alembic` was edited but keeps its single test) |
+| `npm run lint` / `npm run typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS**: 397 tests in 38 files (367 in 35 before; new: `deletionApi`, `deletionView`, `AccountPanel`, `App`) |
+| `npm run build` | **PASS** (main chunk 1,060.92 kB, gzip 294.50 kB, over Vite's 500 kB advisory limit; not an error) |
+| Deletion worker against a real Supabase Auth admin API | **NOT RUN** (tests use a fake Auth client and a stubbed `urlopen`) |
+| Account & Privacy tab in a real browser / live API smoke | **NOT RUN** (component tests and TestClient + PG 16.16 only) |
+| Password scan | The 5 generated passwords: **0** hits in the repository, the saved diff (with untracked files) and the kept logs; control check matched |
+| Cleanup | Server stopped (`pg_ctl stop -m fast`: "server stopped"); 0 listeners on 55432; 0 `postgres` processes. Data directory, `env.sh` and the patterns file deleted. PG 16.16 binaries **kept** outside the repository |
+
+Fixes made during implementation and verification:
+
+- `last_error` handling: a NUL byte in an Auth error summary could not be sent
+  to PostgreSQL, so the failure was never recorded; the worker now strips
+  control characters first.
+- Earlier schema tests (M2–M10) were scoped to exclude the executor's new
+  grants and policies.
+- Files written on Windows were normalized from CRLF to LF.
 
 ## Milestone 10: what exists
 
@@ -1270,16 +1381,16 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M10 `0007` and M8 `0006` round trips and the M7–M10 tests) | NOT RUN (no run is recorded here; M4–M9 are committed, M9 as `2d09058`; the M10 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M11 `0008`, M10 `0007` and M8 `0006` round trips and the M7–M11 tests) | NOT RUN (no run is recorded here; M4–M10 are committed, M10 as `4f023fd`; the M11 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
 **All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–10 verified only the bootstrap, role, authentication, RLS,
+Milestones 1–11 verified only the bootstrap, role, authentication, RLS,
 profile, account, category, snapshot, transaction, transfer, decision,
 budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import,
-Safe-to-Spend, purchase-simulator, alerts, idempotency and audit-event
-checks listed above; those are not
+Safe-to-Spend, purchase-simulator, alerts, idempotency, audit-event and
+account-deletion checks listed above; those are not
 substitutes for the frozen `AT-*` definitions.
 
 ## Open items
@@ -1293,13 +1404,13 @@ substitutes for the frozen `AT-*` definitions.
 4. Exercise browser sign-in, sign-up and sign-out against a real Supabase
    project (needs `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` and
    `SUPABASE_URL`).
-5. Milestone 11: define how the deletion pipeline sets
+5. **Closed in Milestone 11:** the profile flag is set by the API in the user's own RLS context; accounts, categories and snapshots are removed by `app.execute_user_purge`. Original: define how the deletion pipeline sets
    `deletion_requested_at` given `FORCE ROW LEVEL SECURITY` (see deviation 1),
    and how it removes accounts, categories and snapshots (no application role
    has `DELETE`).
 6. Confirm against frozen v1.3 the Milestone 3 choices marked as deviations
    above (especially the `version_num` widening and the starter category list).
-7. Milestone 11: delete transfers and their legs inside the owner's RLS
+7. **Closed in Milestone 11:** the purge runs in the owner's context, so the validator passes (proven with a 2-leg transfer). Original: delete transfers and their legs inside the owner's RLS
    context (or extend the validator for the deletion executor), because the
    deferred validator rejects transfer changes without `app.current_user_id`.
 8. Confirm against frozen v1.3 the Milestone 4 choices listed under
@@ -1310,11 +1421,11 @@ substitutes for the frozen `AT-*` definitions.
     occurrence now reopens the occurrence (`PENDING`, settlement columns
     cleared) in the same transaction; proven by
     `test_m6_api.py::test_voiding_a_matched_transaction_reopens_its_occurrence`.
-11. Milestone 11: the deletion pipeline must also remove recurring rules and
+11. **Closed in Milestone 11** (purged by `app.execute_user_purge`). Original: the deletion pipeline must also remove recurring rules and
     scheduled occurrences (no application role has `DELETE` on them).
 12. Confirm against frozen v1.3 the Milestone 6 choices listed under
     "Deviations and decisions (Milestone 6)", especially items 3–9.
-13. Milestone 11: the deletion pipeline must also remove savings goals,
+13. **Closed in Milestone 11** (purged, import rows before transactions). Original: the deletion pipeline must also remove savings goals,
     allocations and CSV import batches and rows (no application role has
     `DELETE` on them); rows reference transactions, so delete import rows
     before transactions.
@@ -1340,7 +1451,7 @@ substitutes for the frozen `AT-*` definitions.
     under "Deviations and decisions (Milestone 8)" against frozen v1.3 and
     ADR-0010, especially the delayed-purchase rule (8), the EMI overlay
     window (9) and the two schema deviations (1, 2).
-21. Milestone 11: the deletion pipeline must also remove purchase scenarios
+21. **Closed in Milestone 11** (purged by `app.execute_user_purge`). Original: the deletion pipeline must also remove purchase scenarios
     (no application role has `DELETE` on `app.purchase_scenarios`).
 22. **Milestone 12:** the Overview chart (Milestone 7) still draws its
     "Lookahead" label inside the top of the plot, where a line near the top
@@ -1361,7 +1472,7 @@ substitutes for the frozen `AT-*` definitions.
 26. Expired `app.idempotency_keys` rows are re-claimed in place but never
     purged (no application role has `DELETE`); add a purge job (for example
     for rows expired more than 7 days ago) with Milestone 11 or 12.
-27. Milestone 11: the deletion pipeline must also remove idempotency keys
+27. **Closed in Milestone 11:** both are purged; no final audit event is written, the `COMPLETED` deletion request is the non-personal record (deviation 7). Original: the deletion pipeline must also remove idempotency keys
     and audit events (no application role has `DELETE` on either; audit
     events have no `UPDATE` either), and decide whether a deletion leaves a
     final non-personal audit record.
@@ -1369,3 +1480,12 @@ substitutes for the frozen `AT-*` definitions.
     budget, recurring-rule, occurrence, savings and scenario-archive routes)
     if frozen v1.3 requires it; Milestone 10 covers the nine high-value
     routes named in the brief.
+29. Confirm the Milestone 11 choices under "Deviations and decisions
+    (Milestone 11)" against frozen v1.3 and ADR-0009, especially the missing
+    FK (1), locking `COMPLETED` accounts (2), the executor policies (3) and
+    the in-routine Step 3 backoff (4).
+30. Run the deletion worker against a real Supabase project (service role
+    key) and decide how it is deployed and scheduled (a process manager or a
+    cron of `--once`).
+31. The Account & Privacy tab and live deletion status have not been seen in
+    a real browser.
