@@ -7,6 +7,19 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   envDir: '..',
   plugins: [react(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        // Long-lived vendor chunks next to a small application entry (Milestone 12).
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-supabase', test: /node_modules[\\/]@supabase/, priority: 20 },
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

@@ -1,6 +1,6 @@
 # Project Status
 
-_Last updated: 2026-12-21 (Milestone 11 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-21 (Milestone 12 implemented and verified against PostgreSQL 16.16)_
 
 | Milestone | Status |
 |-----------|--------|
@@ -15,8 +15,8 @@ _Last updated: 2026-12-21 (Milestone 11 implemented and verified against Postgre
 | M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip); committed as `dba1ca2`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`); committed as `2d09058`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
 | M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0008_idempotency_and_audit_events`); committed as `4f023fd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M11: Account deletion pipeline (`app.account_deletion_requests`, state machine, executor-owned routines, worker, operator requeue, UI) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0009_account_deletion_requests`). Uncommitted. Not yet verified: GitHub Actions; the worker against a real Supabase Auth admin API; the UI in a browser against a real Supabase project |
-| M12 | Not started |
+| M11: Account deletion pipeline (`app.account_deletion_requests`, state machine, executor-owned routines, worker, operator requeue, UI) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0009_account_deletion_requests`); committed as `dbfb3cc`. Not yet verified: GitHub Actions; the worker against a real Supabase Auth admin API; the UI in a browser against a real Supabase project |
+| M12: API hardening (rate limiting, security headers), frontend code-splitting, Overview chart label, deployment runbook, formal acceptance suite AT-01..AT-54 | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0009_account_deletion_requests`). Uncommitted. Not yet verified: GitHub Actions; a real Supabase browser sign-in; any hosted deployment |
 
 ## Milestone 1: what exists
 
@@ -134,6 +134,32 @@ _Last updated: 2026-12-21 (Milestone 11 implemented and verified against Postgre
 5. `PATCH` rejects an empty body and explicit `null` for non-nullable fields
    (422). `display_name: null` clears the name.
 6. `init-roles.sh` is unchanged in Milestone 2.
+
+## Milestone 12: what exists
+
+- **Rate limiting** (`backend/app/core/rate_limit.py`, in-process, no Redis): sliding-window log keyed by the
+  **verified** token subject, else the client address; tiers `general` 300, `write_heavy` 20 (CSV preview and
+  commit, simulator evaluate and save), `deletion` 3 per 60 s, all configurable (`RATE_LIMIT_*`); `429`
+  `RATE_LIMITED` envelope with an integer `Retry-After` >= 1; `reset()` hook; off in the test settings.
+- **Security headers** (`SecurityHeadersMiddleware`): `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer` on every response, `Cache-Control: no-store` under `/api/v1`.
+- **Frontend:** `React.lazy` + `Suspense` for all thirteen tabs, Rolldown vendor chunks, Overview chart label fix.
+- **Acceptance suite** AT-01..AT-54, `docs/DEPLOYMENT.md`, `.env.example` completed (rate limits, worker tuning).
+- No migration; head stays `0009_account_deletion_requests`.
+
+### Milestone 12 verification (2026-12-21, PostgreSQL 16.16)
+
+| Check | Result |
+|-------|--------|
+| `uv run ruff check .` / `ruff format --check .` / `mypy` | **PASS** / **PASS** (194 files) / **PASS** (194 files) |
+| `uv run pytest -v` (run once, real PG 16.16) | **PASS: 1585 passed in 750.47 s** (1507 + 24 unit tests in `test_m12_hardening.py` + 54 acceptance tests) |
+| `AT-01` to `AT-54` | **54 / 54 PASS** (see caveat above) |
+| `npm run lint` / `typecheck` | **PASS** / **PASS** |
+| `npm test` | **PASS: 398 tests in 38 files** (397 + the lazy-fallback test) |
+| `npm run build` | **PASS**, no chunk-size warning: `index` 41.02 kB, `vendor-react` 218.22 kB, `vendor-supabase` 218.88 kB, `LineChart` 432.86 kB |
+| `npm audit --omit=dev` | **0 vulnerabilities** |
+| `pip-audit` | **NOT RUN** (not installed; nothing downloaded) |
+| GitHub Actions, real Supabase sign-in, hosted deployment | **NOT RUN** |
 
 ## Milestone 11: what exists
 
@@ -1381,17 +1407,18 @@ Each fix has a unit test.
 |-------|--------|
 | `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
 | CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M11 `0008`, M10 `0007` and M8 `0006` round trips and the M7–M11 tests) | NOT RUN (no run is recorded here; M4–M10 are committed, M10 as `4f023fd`; the M11 changes are uncommitted) |
+| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M11 `0008`, M10 `0007` and M8 `0006` round trips and the M7–M11 tests) | NOT RUN (no run is recorded here; M4–M11 are committed, M11 as `dbfb3cc`; the M12 changes are uncommitted) |
 
 ## Acceptance tests AT-01 to AT-54
 
-**All NOT RUN (AT-01 to AT-54).** No `AT-*` acceptance test has been executed.
-Milestones 1–11 verified only the bootstrap, role, authentication, RLS,
-profile, account, category, snapshot, transaction, transfer, decision,
-budget, recurring-rule, occurrence, savings-goal, allocation, CSV-import,
-Safe-to-Spend, purchase-simulator, alerts, idempotency, audit-event and
-account-deletion checks listed above; those are not
-substitutes for the frozen `AT-*` definitions.
+**AT-01 to AT-54: 54 of 54 PASS** locally (`backend/tests/acceptance/test_acceptance_at01_at54.py`, one
+test per item, real PostgreSQL 16.16, 54 passed inside the full run of 1,585 tests). **Caveat:** the frozen
+v1.3 acceptance catalogue is not in the repository, so the numbering and wording follow the Milestone 12
+brief; compare them with the frozen text before treating them as the frozen acceptance tests (open item 28).
+The one place where a brief item is narrower than the system: `AT-19` ("zero `DELETE`") holds for all ledger
+data, but `fde_rls_user` may `DELETE` from `app.budgets` (the `DELETE /budgets/{id}` route), and the test
+asserts exactly that. **Still NOT RUN:** the GitHub Actions workflow, a real Supabase browser sign-in, the
+deletion worker against the real Supabase Auth admin API, and any hosted deployment.
 
 ## Open items
 
@@ -1439,10 +1466,7 @@ substitutes for the frozen `AT-*` definitions.
 17. `GET /sts` reads every non-voided transaction since each account's
     anchor (all of them for an account without a snapshot); add paging or a
     stored running balance if that grows large.
-18. The frontend main chunk is 1,043.85 kB after Milestone 9 (1,030.52 kB
-    after Milestone 8, 999.11 kB after adding Recharts in Milestone 7);
-    consider code-splitting (for example lazy-loading the charts) before
-    release.
+18. **Closed in Milestone 12:** every tab is a lazy chunk and React and Supabase are vendor chunks. Entry `index` 41.02 kB (was 1,043.85 kB), `vendor-react` 218.22 kB, `vendor-supabase` 218.88 kB, `LineChart` (Recharts) 432.86 kB, the largest panel `SimulatorPanel` 28.00 kB; no chunk is over 500 kB and the build prints no size warning.
 19. Find out why the backend suite took about 1,850 s in Milestone 7 against
     407 s in Milestone 6; the new tests account for under 100 s of it. The
     Milestone 8 run took 1,064.86 s for 1,154 tests and the Milestone 9 run
@@ -1453,10 +1477,7 @@ substitutes for the frozen `AT-*` definitions.
     window (9) and the two schema deviations (1, 2).
 21. **Closed in Milestone 11** (purged by `app.execute_user_purge`). Original: the deletion pipeline must also remove purchase scenarios
     (no application role has `DELETE` on `app.purchase_scenarios`).
-22. **Milestone 12:** the Overview chart (Milestone 7) still draws its
-    "Lookahead" label inside the top of the plot, where a line near the top
-    of the range can run through it; the Simulator chart now draws it above
-    the plot. Make the same change to the Overview chart.
+22. **Closed in Milestone 12:** `StsCurveChart` draws "Lookahead" above the plot (top margin 24, label position `top`), like `SimulatorChart`. Checked by code and the build, not by eye in a browser.
 23. Confirm the Milestone 9 rules in FINANCIAL_RULES.md and the choices
     under "Deviations and decisions (Milestone 9)" against frozen v1.3,
     especially the budget-spend rule (1), the stale and overdue severities
@@ -1472,6 +1493,7 @@ substitutes for the frozen `AT-*` definitions.
 26. Expired `app.idempotency_keys` rows are re-claimed in place but never
     purged (no application role has `DELETE`); add a purge job (for example
     for rows expired more than 7 days ago) with Milestone 11 or 12.
+    **Still open after Milestone 12** (no purge job was added).
 27. **Closed in Milestone 11:** both are purged; no final audit event is written, the `COMPLETED` deletion request is the non-personal record (deviation 7). Original: the deletion pipeline must also remove idempotency keys
     and audit events (no application role has `DELETE` on either; audit
     events have no `UPDATE` either), and decide whether a deletion leaves a
@@ -1489,3 +1511,13 @@ substitutes for the frozen `AT-*` definitions.
     cron of `--once`).
 31. The Account & Privacy tab and live deletion status have not been seen in
     a real browser.
+28. Compare the `AT-01` to `AT-54` wording and numbering in
+    `test_acceptance_at01_at54.py` with the frozen v1.3 acceptance catalogue.
+29. Rate limiting is per API process; run one API instance or accept
+    per-instance limits (see DEPLOYMENT.md). Behind a proxy, start uvicorn with
+    `--proxy-headers` so unauthenticated calls are limited per real client.
+30. `pip-audit` is not installed locally, so the Python dependencies were
+    not audited; install it deliberately and run it (the brief forbade
+    downloading new packages in Milestone 12).
+31. Nothing has been deployed: DEPLOYMENT.md is a plan, untested against
+    Supabase, Render and Vercel.

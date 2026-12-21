@@ -18,7 +18,8 @@ from app.core.auth import JWKSCache, JwksFetcher, TokenVerifier, fetch_jwks
 from app.core.config import Settings, get_settings
 from app.core.errors import REQUEST_ID_HEADER, register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import RequestContextMiddleware, SecurityHeadersMiddleware
+from app.core.rate_limit import RateLimitMiddleware, RateLimitPolicy, SlidingWindowRateLimiter
 from app.db.session import create_db_engine, create_session_factory
 from app.services.idempotency import IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_REPLAYED_HEADER
 
@@ -57,11 +58,26 @@ def create_app(
         audience=settings.supabase_jwt_audience,
     )
 
+    window = settings.rate_limit_window_seconds
+    app.state.rate_limiter = (
+        SlidingWindowRateLimiter(
+            {
+                "general": RateLimitPolicy(settings.rate_limit_general, window),
+                "write_heavy": RateLimitPolicy(settings.rate_limit_write_heavy, window),
+                "deletion": RateLimitPolicy(settings.rate_limit_deletion, window),
+            }
+        )
+        if settings.rate_limit_enabled
+        else None
+    )
+
     register_error_handlers(app)
 
     # Middleware order: the last added is the outermost. CORS sits inside the
     # request-context middleware so every response, preflights included,
     # carries X-Request-ID.
+    # Innermost: a 429 still passes through CORS, so the browser can read it.
+    app.add_middleware(RateLimitMiddleware, api_prefix=API_V1_PREFIX)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_allowed_origins),
@@ -73,10 +89,12 @@ def create_app(
             REQUEST_ID_HEADER,
             IDEMPOTENCY_KEY_HEADER,
         ],
-        expose_headers=[REQUEST_ID_HEADER, IDEMPOTENCY_REPLAYED_HEADER],
+        expose_headers=[REQUEST_ID_HEADER, IDEMPOTENCY_REPLAYED_HEADER, "Retry-After"],
         max_age=600,
     )
     app.add_middleware(RequestContextMiddleware)
+    # Outermost: every response (errors, 429s, preflights) gets the security headers.
+    app.add_middleware(SecurityHeadersMiddleware, api_prefix=API_V1_PREFIX)
 
     app.include_router(api_router, prefix=API_V1_PREFIX)
     return app

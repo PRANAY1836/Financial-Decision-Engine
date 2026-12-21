@@ -1,23 +1,52 @@
 import { AuthProvider } from './auth/AuthProvider.tsx';
 import { useAuth } from './auth/authContext.ts';
 import { getDefaultAuthGateway, type AuthGateway } from './auth/gateway.ts';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 
-import { AccountPanel } from './components/AccountPanel.tsx';
-import { AccountsPanel } from './components/AccountsPanel.tsx';
-import { ActivityPanel } from './components/ActivityPanel.tsx';
-import { AlertsPanel } from './components/AlertsPanel.tsx';
 import { AuthPanel } from './components/AuthPanel.tsx';
-import { BudgetsPanel } from './components/BudgetsPanel.tsx';
-import { CategoriesPanel } from './components/CategoriesPanel.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
-import { ImportCsvPanel } from './components/ImportCsvPanel.tsx';
-import { OverviewPanel } from './components/OverviewPanel.tsx';
-import { ProfilePanel } from './components/ProfilePanel.tsx';
-import { RecurringPanel } from './components/RecurringPanel.tsx';
-import { SavingsPanel } from './components/SavingsPanel.tsx';
-import { SimulatorPanel } from './components/SimulatorPanel.tsx';
-import { TransactionsPanel } from './components/TransactionsPanel.tsx';
+
+
+// Every tab is its own chunk, so the entry bundle holds only the shell (Milestone 12).
+const AccountPanel = lazy(() =>
+  import('./components/AccountPanel.tsx').then((m) => ({ default: m.AccountPanel })),
+);
+const AccountsPanel = lazy(() =>
+  import('./components/AccountsPanel.tsx').then((m) => ({ default: m.AccountsPanel })),
+);
+const ActivityPanel = lazy(() =>
+  import('./components/ActivityPanel.tsx').then((m) => ({ default: m.ActivityPanel })),
+);
+const AlertsPanel = lazy(() =>
+  import('./components/AlertsPanel.tsx').then((m) => ({ default: m.AlertsPanel })),
+);
+const BudgetsPanel = lazy(() =>
+  import('./components/BudgetsPanel.tsx').then((m) => ({ default: m.BudgetsPanel })),
+);
+const CategoriesPanel = lazy(() =>
+  import('./components/CategoriesPanel.tsx').then((m) => ({ default: m.CategoriesPanel })),
+);
+const ImportCsvPanel = lazy(() =>
+  import('./components/ImportCsvPanel.tsx').then((m) => ({ default: m.ImportCsvPanel })),
+);
+const OverviewPanel = lazy(() =>
+  import('./components/OverviewPanel.tsx').then((m) => ({ default: m.OverviewPanel })),
+);
+const ProfilePanel = lazy(() =>
+  import('./components/ProfilePanel.tsx').then((m) => ({ default: m.ProfilePanel })),
+);
+const RecurringPanel = lazy(() =>
+  import('./components/RecurringPanel.tsx').then((m) => ({ default: m.RecurringPanel })),
+);
+const SavingsPanel = lazy(() =>
+  import('./components/SavingsPanel.tsx').then((m) => ({ default: m.SavingsPanel })),
+);
+const SimulatorPanel = lazy(() =>
+  import('./components/SimulatorPanel.tsx').then((m) => ({ default: m.SimulatorPanel })),
+);
+const TransactionsPanel = lazy(() =>
+  import('./components/TransactionsPanel.tsx').then((m) => ({ default: m.TransactionsPanel })),
+);
 
 export const APP_NAME = 'Financial Decision Engine';
 export const APP_TAGLINE = 'Know before you spend';
@@ -66,19 +95,27 @@ function SignedInWorkspace({ accessToken }: { accessToken: string }) {
         ))}
       </div>
       <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
-        {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
-        {tab === 'alerts' ? <AlertsPanel accessToken={accessToken} /> : null}
-        {tab === 'activity' ? <ActivityPanel accessToken={accessToken} /> : null}
-        {tab === 'account' ? <AccountPanel accessToken={accessToken} /> : null}
-        {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
-        {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
-        {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
-        {tab === 'recurring' ? <RecurringPanel accessToken={accessToken} /> : null}
-        {tab === 'savings' ? <SavingsPanel accessToken={accessToken} /> : null}
-        {tab === 'import' ? <ImportCsvPanel accessToken={accessToken} /> : null}
-        {tab === 'categories' ? <CategoriesPanel accessToken={accessToken} /> : null}
-        {tab === 'profile' ? <ProfilePanel accessToken={accessToken} /> : null}
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-slate-600">
+              Loading…
+            </p>
+          }
+        >
+          {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
+          {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
+          {tab === 'alerts' ? <AlertsPanel accessToken={accessToken} /> : null}
+          {tab === 'activity' ? <ActivityPanel accessToken={accessToken} /> : null}
+          {tab === 'account' ? <AccountPanel accessToken={accessToken} /> : null}
+          {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
+          {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
+          {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
+          {tab === 'recurring' ? <RecurringPanel accessToken={accessToken} /> : null}
+          {tab === 'savings' ? <SavingsPanel accessToken={accessToken} /> : null}
+          {tab === 'import' ? <ImportCsvPanel accessToken={accessToken} /> : null}
+          {tab === 'categories' ? <CategoriesPanel accessToken={accessToken} /> : null}
+          {tab === 'profile' ? <ProfilePanel accessToken={accessToken} /> : null}
+        </Suspense>
       </div>
     </div>
   );

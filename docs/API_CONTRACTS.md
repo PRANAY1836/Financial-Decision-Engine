@@ -1062,3 +1062,36 @@ again when the lease expires. Logs never contain tokens, keys or URLs.
 moves a `FAILED` request back to `PENDING_AUTH_DELETION` at most 3 times, at
 least 5 minutes after the failure.
 
+## API hardening (Milestone 12)
+
+### Rate limiting
+
+An in-process sliding-window limiter (no Redis). Counters are per API process and per caller:
+`user:<id>` when the Bearer token **verifies** (locally, against the cached JWKS), otherwise
+`ip:<client address>`; so a forged `sub` can neither dodge nor trigger anyone else's limit.
+A refused request is answered before any route, authentication or database work.
+
+| Tier | Requests | Default per 60 s |
+|------|----------|------------------|
+| `deletion` | `POST /api/v1/me/deletion` | 3 (`RATE_LIMIT_DELETION`) |
+| `write_heavy` | `POST /imports/csv/preview`, `POST /imports/csv/{id}/commit`, `POST /simulator/evaluate`, `POST /simulator/scenarios`, `POST /simulator/scenarios/{id}/evaluate` | 20 (`RATE_LIMIT_WRITE_HEAVY`) |
+| `general` | every other `/api/v1` request | 300 (`RATE_LIMIT_GENERAL`) |
+| not limited | `GET /api/v1/health`, CORS preflights (`OPTIONS`), anything outside `/api/v1` | |
+
+Window: `RATE_LIMIT_WINDOW_SECONDS` (default 60). `RATE_LIMIT_ENABLED=false` switches the limiter off.
+
+**429** (standard envelope; `details` is `{"retry_after_seconds": n}`):
+
+```json
+{"error": {"code": "RATE_LIMITED", "message": "Too many requests. Please retry later.",
+           "details": {"retry_after_seconds": 12}, "request_id": "..."}}
+```
+
+with `Retry-After: <integer seconds, at least 1>` (exposed to browsers through CORS), `X-Request-ID`, the CORS
+headers and the security headers below.
+
+### Response headers
+
+Every response (errors, 429s, preflights, non-API paths) carries `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. Every response under `/api/v1/` also carries
+`Cache-Control: no-store`, so financial payloads are never cached by browsers or intermediaries.

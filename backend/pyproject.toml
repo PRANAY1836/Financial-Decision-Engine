@@ -66,5 +66,6 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers --strict-config"
 markers = [
     "integration: requires a real PostgreSQL 16 bootstrapped with infra/postgres/init-roles.sh",
+    "acceptance: the formal AT-01..AT-54 acceptance suite (tests/acceptance)",
 ]
 filterwarnings = ["error"]

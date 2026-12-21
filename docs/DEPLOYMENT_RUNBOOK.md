@@ -5,7 +5,7 @@
 ## Milestone 1: local only
 
 Nothing is deployed. Hosted deployment (Vercel / Render / Supabase) is
-Milestone 12 ([ADR-0008](decisions/ADR-0008.md)). For the local runbook, see the
+planned in Milestone 12 (see [DEPLOYMENT.md](DEPLOYMENT.md)) ([ADR-0008](decisions/ADR-0008.md)). For the local runbook, see the
 root [README.md](../README.md).
 
 ## Database bootstrap on an existing server (manual)
@@ -31,4 +31,4 @@ script: `docker compose exec -T postgres bash /docker-entrypoint-initdb.d/10-ini
 
 ## Hosted deployment
 
-*Pending (Milestone 12).*
+See [DEPLOYMENT.md](DEPLOYMENT.md): target architecture, environment variables, provisioning order and the operator runbook (written in Milestone 12; nothing has been deployed yet).

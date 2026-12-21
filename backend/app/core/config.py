@@ -109,6 +109,21 @@ class Settings(BaseSettings):
         default=600, ge=30, le=86_400, validation_alias="JWKS_CACHE_TTL_SECONDS"
     )
 
+    # In-process rate limiting (Milestone 12): requests per window, per caller.
+    rate_limit_enabled: bool = Field(default=True, validation_alias="RATE_LIMIT_ENABLED")
+    rate_limit_window_seconds: int = Field(
+        default=60, ge=1, le=3600, validation_alias="RATE_LIMIT_WINDOW_SECONDS"
+    )
+    rate_limit_general: int = Field(
+        default=300, ge=1, le=100_000, validation_alias="RATE_LIMIT_GENERAL"
+    )
+    rate_limit_write_heavy: int = Field(
+        default=20, ge=1, le=100_000, validation_alias="RATE_LIMIT_WRITE_HEAVY"
+    )
+    rate_limit_deletion: int = Field(
+        default=3, ge=1, le=1_000, validation_alias="RATE_LIMIT_DELETION"
+    )
+
     @field_validator("database_url", mode="before")
     @classmethod
     def _validate_database_url(cls, value: object) -> str:

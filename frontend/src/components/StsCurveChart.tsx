@@ -74,7 +74,7 @@ export function StsCurveChart({ sts }: { sts: StsResponse }) {
       </figcaption>
       <div className="h-72 w-full" data-testid="sts-chart">
         <ResponsiveContainer width="100%" height="100%">
-          <LineChart data={rows} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
+          <LineChart data={rows} margin={{ top: 24, right: 16, bottom: 8, left: 8 }}>
             <CartesianGrid stroke={GRID_COLOR} vertical={false} />
             <XAxis
               dataKey="date"
@@ -93,7 +93,7 @@ export function StsCurveChart({ sts }: { sts: StsResponse }) {
                 x2={lastLookahead.date}
                 fill="#f1f5f9"
                 fillOpacity={0.8}
-                label={{ value: 'Lookahead', position: 'insideTop', fill: '#475569', fontSize: 12 }}
+                label={{ value: 'Lookahead', position: 'top', fill: '#475569', fontSize: 12 }}
               />
             ) : null}
             <ReferenceLine

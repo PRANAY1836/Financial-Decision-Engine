@@ -159,7 +159,10 @@ describe('App authentication shell', () => {
 
     const overviewTab = await screen.findByRole('tab', { name: 'Overview' });
     expect(overviewTab).toHaveAttribute('aria-selected', 'true');
-    expect(await screen.findByTestId('sts-amount')).toHaveTextContent('₹22,400.00');
+    // The first tab is a lazy chunk (Milestone 12): allow the dynamic import to settle.
+    expect(await screen.findByTestId('sts-amount', {}, { timeout: 4000 })).toHaveTextContent(
+      '₹22,400.00',
+    );
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/sts',
       expect.objectContaining({ method: 'GET' }),
@@ -178,6 +181,16 @@ describe('App authentication shell', () => {
       'http://localhost:8000/api/v1/categories?include_archived=true',
       expect.objectContaining({ method: 'GET' }),
     );
+  });
+
+  it('shows a loading status while a lazy tab chunk loads', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    await screen.findByRole('tab', { name: 'Overview' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Profile' }));
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /profile/i })).toBeInTheDocument();
   });
 
   it('keeps Overview first and opens the Simulator second', async () => {

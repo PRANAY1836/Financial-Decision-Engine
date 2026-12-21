@@ -41,6 +41,8 @@ def make_settings(**overrides: object) -> Settings:
         "CORS_ALLOWED_ORIGINS": "http://localhost:5173",
         "DB_CONNECT_TIMEOUT_SECONDS": 2,
         "SUPABASE_URL": TEST_SUPABASE_URL,
+        # Existing suites make hundreds of calls per app; the M12 tests switch it on.
+        "RATE_LIMIT_ENABLED": False,
     }
     values.update(overrides)
     return Settings.model_validate(values)
