@@ -1,0 +1,73 @@
+# Render Blueprint for the Oregon deployment described in docs/DEPLOYMENT.md.
+# No secrets and no real URLs: every `sync: false` variable is entered in the
+# Render dashboard when the Blueprint is first applied.
+#
+# The database is provisioned BEFORE the first deploy, outside this file:
+#   infra/postgres/init-roles.sh -> infra/postgres/run-migrations.sh upgrade head
+services:
+  # FastAPI API. One instance only: the rate limiter keeps its counters per process.
+  - type: web
+    name: fde-api
+    runtime: python
+    region: oregon
+    plan: free
+    rootDir: backend
+    numInstances: 1
+    buildCommand: pip install uv && uv sync --frozen --no-dev
+    startCommand: uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers
+    healthCheckPath: /api/v1/health
+    envVars:
+      # Lets uvicorn trust Render's proxy headers (its default is 127.0.0.1 only),
+      # so the rate limiter sees the real client address. Not a secret.
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: PYTHON_VERSION
+        sync: false # 3.12
+      - key: APP_ENV
+        sync: false # production
+      - key: LOG_LEVEL
+        sync: false # INFO
+      # fde_api_role connection URL (postgresql+psycopg://...)
+      - key: DATABASE_URL
+        sync: false
+      # The exact Vercel origin; a wildcard is rejected at startup.
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_JWT_AUDIENCE
+        sync: false # authenticated
+      - key: JWKS_CACHE_TTL_SECONDS
+        sync: false # 600
+      # Optional tuning (defaults: enabled, 60 s window, 300 / 20 / 3):
+      # RATE_LIMIT_ENABLED, RATE_LIMIT_WINDOW_SECONDS, RATE_LIMIT_GENERAL,
+      # RATE_LIMIT_WRITE_HEAVY, RATE_LIMIT_DELETION
+      # SUPABASE_SERVICE_ROLE_KEY is deliberately absent: only the worker holds it.
+
+  # --- Account-deletion worker: DISABLED so this Blueprint stays on the free tier ---
+  # Render background workers require `plan: starter` (paid). Without the worker,
+  # account deletion requests are accepted and lock the account but are never
+  # completed. Uncomment this block (and re-apply the Blueprint) before admitting
+  # external users (ADR-0008).
+#   # Standalone account-deletion worker (ADR-0009). Background workers need a paid plan.
+#   - type: worker
+#     name: fde-deletion-worker
+#     runtime: python
+#     region: oregon
+#     plan: starter
+#     rootDir: backend
+#     buildCommand: pip install uv && uv sync --frozen --no-dev
+#     startCommand: uv run python -m app.workers.account_deletion
+#     envVars:
+#       - key: PYTHON_VERSION
+#         sync: false # 3.12
+#       # fde_deletion_worker connection URL (postgresql+psycopg://...)
+#       - key: WORKER_DATABASE_URL
+#         sync: false
+#       - key: SUPABASE_URL
+#         sync: false
+#       # Server-side only; this worker is the only place it belongs.
+#       - key: SUPABASE_SERVICE_ROLE_KEY
+#         sync: false
+#       # Optional tuning (defaults: 60 and 10):
+#       # DELETION_WORKER_LEASE_SECONDS, DELETION_WORKER_POLL_SECONDS

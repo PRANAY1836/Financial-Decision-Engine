@@ -115,9 +115,13 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles p WHERE p.rolname = r.rolnam
 --    membership; any role switch must be an explicit SET (LOCAL) ROLE.
 --    fde_migrator keeps INHERIT (unchanged). Re-running converges drift.
 -- ---------------------------------------------------------------------------
+-- NOSUPERUSER is only spelled out for a superuser bootstrap role: PostgreSQL 16
+-- refuses any mention of the SUPERUSER attribute from a non-superuser (managed
+-- Supabase). CREATE ROLE already defaults to NOSUPERUSER, and section 7
+-- verifies it.
 SELECT format(
-  'ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s PASSWORD %L',
-  v.rolname, v.inherit, v.pw)
+  'ALTER ROLE %I WITH LOGIN%s NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s PASSWORD %L',
+  v.rolname, (SELECT CASE WHEN rolsuper THEN ' NOSUPERUSER' ELSE '' END FROM pg_catalog.pg_roles WHERE rolname = current_user), v.inherit, v.pw)
 FROM (VALUES
   ('fde_migrator',          'INHERIT',   :'fde_migrator_password'),
   ('fde_api_role',          'NOINHERIT', :'fde_api_role_password'),
@@ -128,14 +132,20 @@ FROM (VALUES
 
 -- ---------------------------------------------------------------------------
 -- 3. NOLOGIN roles: no login, no password
+--    anon and authenticated are skipped for a non-superuser bootstrap role
+--    (managed Supabase): they already exist there, are owned by the platform,
+--    and a CREATEROLE role may not alter them. Section 7 still verifies them
+--    (read-only).
 -- ---------------------------------------------------------------------------
 SELECT format(
-  'ALTER ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL',
-  r.rolname)
+  'ALTER ROLE %I WITH NOLOGIN%s NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL',
+  r.rolname, (SELECT CASE WHEN rolsuper THEN ' NOSUPERUSER' ELSE '' END FROM pg_catalog.pg_roles WHERE rolname = current_user))
 FROM unnest(ARRAY[
   'fde_rls_user', 'fde_deletion_executor', 'fde_integrity_validator',
   'anon', 'authenticated'
 ]) AS r(rolname)
+WHERE r.rolname NOT IN ('anon', 'authenticated')
+   OR (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
 \gexec
 
 -- ---------------------------------------------------------------------------
@@ -160,7 +170,15 @@ WHERE u.rolname = 'fde_migrator'
 
 -- ---------------------------------------------------------------------------
 -- 5. Dedicated application schema, owned by fde_migrator
+--    A non-superuser bootstrap role (managed Supabase: CREATEROLE only) holds
+--    just ADMIN OPTION on the roles it created, which is not enough to create
+--    a schema for, or grant on a schema owned by, fde_migrator. It therefore
+--    takes a temporary INHERIT + SET membership, revoked again before COMMIT.
 -- ---------------------------------------------------------------------------
+SELECT format('GRANT fde_migrator TO %I WITH INHERIT TRUE, SET TRUE', current_user)
+WHERE NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+\gexec
+
 CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION fde_migrator;
 ALTER SCHEMA app OWNER TO fde_migrator;
 
@@ -249,6 +267,11 @@ BEGIN
   END IF;
 END
 $verify$;
+
+-- Drop the temporary membership of a non-superuser bootstrap role (section 5).
+SELECT format('REVOKE fde_migrator FROM %I GRANTED BY %I', current_user, current_user)
+WHERE NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user)
+\gexec
 
 COMMIT;
 EOSQL

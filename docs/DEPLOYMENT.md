@@ -58,10 +58,11 @@ this order. Passwords come from your secret store; nothing is typed on a command
 1. **Create the Supabase project** (PostgreSQL 16). Enable Auth with email sign-in and use the project's
    **asymmetric signing keys** (the API accepts RS256/ES256 only and rejects HS256 shared secrets). Note
    the project URL, the anon key and the service role key.
-2. **Bootstrap the roles and schema** as the database superuser:
+2. **Bootstrap the roles and schema** as the bootstrap role (a superuser on a self-hosted server; on
+   Supabase see §3.1):
 
    ```bash
-   export POSTGRES_USER=<superuser> POSTGRES_DB=<db> PGHOST=<host> PGPORT=5432 PGPASSWORD=<superuser-password>
+   export POSTGRES_USER=<bootstrap-user> POSTGRES_DB=<db> PGHOST=<host> PGPORT=5432 PGPASSWORD=<bootstrap-password>
    export FDE_MIGRATOR_PASSWORD=... FDE_API_ROLE_PASSWORD=... \
           FDE_DELETION_WORKER_PASSWORD=... FDE_DELETION_OPERATOR_PASSWORD=...
    bash infra/postgres/init-roles.sh
@@ -81,6 +82,8 @@ this order. Passwords come from your secret store; nothing is typed on a command
    last log line must read `verified (no lingering membership, no CREATE on app, ...)`. The expected head is
    `0009_account_deletion_requests`.
 4. **Deploy the API** on Render (web service, Oregon):
+   * the repository's [`render.yaml`](../render.yaml) Blueprint defines this service (`fde-api`, Oregon, one
+     instance); every variable in it is `sync: false`, so you enter the values in the Render dashboard;
    * build: `pip install uv && uv sync --frozen --no-dev` (from `backend/`);
    * start: `uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`;
    * health check path: `/api/v1/health`;
@@ -89,15 +92,45 @@ this order. Passwords come from your secret store; nothing is typed on a command
    `--proxy-headers` makes the rate limiter see the real client address for unauthenticated calls instead
    of Render's proxy. Run **one** API instance: the rate-limit counters are per process (see §6).
 5. **Deploy the worker** on Render (background worker, same region): same build, start command
-   `uv run python -m app.workers.account_deletion`. Give it only the worker variables from §2. A `--once`
+   `uv run python -m app.workers.account_deletion`. Give it only the worker variables from §2.
+   **The Blueprint ships with this service commented out** so it deploys entirely on Render's free tier:
+   background workers need `plan: starter`. Until it is uncommented and re-applied, deletion requests are
+   accepted and lock the account but never complete, so enable it **before admitting external users**. A `--once`
    flag runs one pass and exits, which suits a cron job instead of a long-lived worker.
-6. **Deploy the frontend** on Vercel: root `frontend/`, build `npm ci && npm run build`, output `dist`,
+6. **Deploy the frontend** on Vercel (`frontend/vercel.json` sets the SPA rewrite and the baseline security
+   headers): root `frontend/`, build `npm ci && npm run build`, output `dist`,
    with the three `VITE_*` variables. Add the resulting origin (and only that) to the API's
    `CORS_ALLOWED_ORIGINS`.
 7. **Smoke checks** (by hand): `GET /api/v1/health` returns 200; an unauthenticated `GET /api/v1/me` returns
    401 in the standard error envelope; a response carries `X-Content-Type-Options: nosniff`,
    `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; sign in through
    the frontend and open every tab.
+
+### 3.1 Supabase specifics (Session Pooler, non-superuser bootstrap)
+
+Supabase's `postgres` role is **not** a superuser (`rolsuper = false`; `rolcreaterole`, `rolreplication`
+and `rolbypassrls` are true). `init-roles.sh` and `run-migrations.sh` are written for that:
+
+* `init-roles.sh` gives a non-superuser bootstrap role a temporary `fde_migrator` membership
+  (`INHERIT`, `SET`) so it can create and grant on the schema `fde_migrator` owns, and revokes it before
+  `COMMIT`. It does not alter Supabase's own `anon` and `authenticated` roles (it still verifies them).
+* Through the **Session Pooler** (`aws-1-us-west-1.pooler.supabase.com:5432`) every user name carries the
+  project reference: the bootstrap user is `postgres.<project-ref>`, and the application roles connect as
+  `fde_migrator.<project-ref>`, `fde_api_role.<project-ref>`, `fde_deletion_worker.<project-ref>` and
+  `fde_deletion_operator.<project-ref>`. Inside SQL the roles keep their plain names; the suffix belongs
+  only in `POSTGRES_USER` and the connection URLs.
+* Set **`POSTGRES_DB=postgres` explicitly**. The scripts default it to the user name, which here would be
+  `postgres.<project-ref>`, a database that does not exist.
+* Require TLS: `export PGSSLMODE=require` for `psql`, and `?sslmode=require` on every SQLAlchemy URL
+  (`DATABASE_URL`, `DIRECT_DATABASE_URL`, `WORKER_DATABASE_URL`, `OPERATOR_DATABASE_URL`).
+* Use the Session Pooler (port 5432), not the transaction pooler: the API relies on `SET LOCAL ROLE` and
+  session state. The pooler hostname above is an example; take yours from the Supabase dashboard.
+
+```bash
+export POSTGRES_USER='postgres.<project-ref>' POSTGRES_DB=postgres PGSSLMODE=require \
+       PGHOST=<pooler-host> PGPORT=5432 PGPASSWORD=<postgres-password>
+export DIRECT_DATABASE_URL='postgresql+psycopg://fde_migrator.<project-ref>:<password>@<pooler-host>:5432/postgres?sslmode=require'
+```
 
 ## 4. Backups
 
