@@ -13,8 +13,9 @@ _Last updated: 2026-12-23 (Milestones 1–12 complete, deployed, and restyled af
 - **Hosting:** live at <https://financial-decision-engine-tau.vercel.app> on free tiers (Vercel, Render,
   Supabase). The public checks made on 2026-12-23 are in [DEPLOYMENT.md](DEPLOYMENT.md).
 - **Not running:** the account-deletion worker, so a deletion request locks the account and then waits.
-- **Not verified:** no check of signed-in use on the hosted app is recorded here, and the worker has never run
-  against the real Supabase Auth admin API.
+- **Signed-in use:** the project owner confirmed it by hand on the live Vercel site, through Supabase Auth
+  (reported 2026-12-23). No automated test covers it.
+- **Not verified:** the worker has never run against the real Supabase Auth admin API.
 
 ### Changes after Milestone 12
 
@@ -194,7 +195,7 @@ true today, use the sections above and the [open items](#open-items).
 | `npm run build` | **PASS**, no chunk-size warning: `index` 41.02 kB, `vendor-react` 218.22 kB, `vendor-supabase` 218.88 kB, `LineChart` 432.86 kB |
 | `npm audit --omit=dev` | **0 vulnerabilities** |
 | `pip-audit` | **NOT RUN** (not installed; nothing downloaded) |
-| GitHub Actions, real Supabase sign-in, hosted deployment | **NOT RUN** on 2026-12-21. Since then, GitHub Actions passed on `7d141aa` ([run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50873462564)) and the app was deployed. No hosted sign-in check is recorded |
+| GitHub Actions, real Supabase sign-in, hosted deployment | **NOT RUN** on 2026-12-21. Since then, GitHub Actions passed on `7d141aa` ([run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50873462564)) the app was deployed, and the project owner confirmed signed-in use on the live site (reported 2026-12-23) |
 
 ## Milestone 11: what exists
 
@@ -1464,9 +1465,9 @@ Supabase project, the deletion worker against the real Supabase Auth admin API, 
 3. Add the two frozen architecture source files to `docs/architecture/`
    verbatim (currently ABSENT), then re-check the ADR register and docs
    against them.
-4. Check sign-in, sign-up and sign-out on the hosted app, and record the
-   result here. The app is deployed against a real Supabase project, but no
-   such check is recorded and no automated test covers it.
+4. **Closed:** the project owner confirmed signed-in use on the live Vercel
+   site through Supabase Auth (reported 2026-12-23). It was a manual check;
+   no automated test covers the hosted sign-in.
 5. **Closed in Milestone 11:** the profile flag is set by the API in the user's own RLS context; accounts, categories and snapshots are removed by `app.execute_user_purge`. Original: define how the deletion pipeline sets
    `deletion_requested_at` given `FORCE ROW LEVEL SECURITY` (see deviation 1),
    and how it removes accounts, categories and snapshots (no application role

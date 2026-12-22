@@ -16,7 +16,8 @@ Checked on 2026-12-23 with public, unauthenticated requests:
 | CORS | The Vercel origin is allowed; another origin is not |
 | `/api/v1/docs` and the OpenAPI document | 404, as intended in production |
 
-That check did not cover signed-in use, the live migration revision or role grants, backups, or the
+Signed-in use was confirmed separately: the project owner checked it by hand on the live site, through Supabase
+Auth (reported 2026-12-23). Neither check covered the live migration revision or role grants, backups, or the
 deletion worker.
 
 ## 1. Target architecture
