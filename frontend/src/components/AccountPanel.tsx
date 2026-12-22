@@ -16,6 +16,7 @@ import {
 } from '../lib/apiErrors.ts';
 import { isDeletionConfirmed } from '../lib/deletionView.ts';
 import { DeletionStatusCard } from './DeletionStatusCard.tsx';
+import { SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 type LoadState =
@@ -38,7 +39,7 @@ function DeleteAccountForm({
 
   return (
     <form
-      className="space-y-4 rounded-lg border border-rose-300 bg-white p-5 shadow-sm"
+      className="space-y-4 rounded-lg border border-rose-500/30 bg-card p-5 shadow-sm"
       aria-labelledby="delete-account-heading"
       onSubmit={(submit) => {
         submit.preventDefault();
@@ -62,11 +63,11 @@ function DeleteAccountForm({
           });
       }}
     >
-      <h3 id="delete-account-heading" className="text-base font-semibold text-rose-800">
+      <h3 id="delete-account-heading" className="text-base font-semibold text-rose-300">
         Delete account
       </h3>
       <div className="space-y-2 text-sm text-slate-700">
-        <p className="font-medium text-rose-800">
+        <p className="font-medium text-rose-300">
           This permanently deletes your account and all of its financial data. It cannot be
           undone.
         </p>
@@ -103,7 +104,7 @@ function DeleteAccountForm({
       <InlineError error={error} />
       <button
         type="submit"
-        className="rounded-md bg-rose-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded-md bg-rose-500 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
         disabled={!confirmed || submitting}
       >
         {submitting ? 'Requesting deletion…' : 'Permanently delete my account'}
@@ -151,7 +152,7 @@ export function AccountPanel({ accessToken }: { accessToken: string }) {
           Your data belongs to you. You can delete your account and everything in it at any time.
         </p>
       </div>
-      {state.kind === 'loading' ? <p className="text-sm text-slate-600">Loading…</p> : null}
+      {state.kind === 'loading' ? <SkeletonCard label="Loading…" lines={3} /> : null}
       {state.kind === 'error' ? <InlineError error={state.error} /> : null}
       {state.kind === 'none' ? (
         <DeleteAccountForm

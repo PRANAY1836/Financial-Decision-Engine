@@ -21,8 +21,10 @@ import {
   BALANCE_BASIS_LABELS,
   BOUNDARY_MODE_LABELS,
 } from '../lib/labels.ts';
+import { AccountsIcon } from './icons.tsx';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
 import { FreshnessBadge } from './FreshnessBadge.tsx';
+import { EmptyState, SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 import { SnapshotForm } from './SnapshotForm.tsx';
 
@@ -171,7 +173,7 @@ function AccountRow({
   return (
     <li
       aria-label={account.name}
-      className={`rounded-lg border p-4 ${account.is_archived ? 'border-slate-200 bg-slate-50 text-slate-500' : 'border-slate-200 bg-white'}`}
+      className={`rounded-lg border p-4 ${account.is_archived ? 'border-slate-200 bg-slate-50 text-slate-500' : 'border-slate-200 bg-card'}`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -303,7 +305,7 @@ function AccountRow({
           >
             {account.is_archived ? 'Unarchive' : 'Archive'}
           </button>
-          {notice ? <span className="text-sm text-emerald-700">{notice}</span> : null}
+          {notice ? <span className="text-sm text-emerald-400">{notice}</span> : null}
         </div>
       ) : null}
       <div className="mt-2">
@@ -372,9 +374,9 @@ export function AccountsPanel({ accessToken }: { accessToken: string }) {
         onCreated={reload}
         onSessionProblem={handleSessionProblem}
       />
-      {state.kind === 'loading' ? <p className="text-slate-600">Loading accounts…</p> : null}
+      {state.kind === 'loading' ? <SkeletonCard label="Loading accounts…" lines={3} /> : null}
       {state.kind === 'error' ? (
-        <div role="alert" className="text-rose-700">
+        <div role="alert" className="text-rose-400">
           <p>Could not load accounts: {state.error.message}</p>
           <p className="font-mono text-xs">
             {state.error.code}
@@ -383,9 +385,15 @@ export function AccountsPanel({ accessToken }: { accessToken: string }) {
         </div>
       ) : null}
       {state.kind === 'ready' && state.accounts.length === 0 ? (
-        <p className="text-sm text-slate-600">
-          No accounts yet. Add your bank accounts, cash and wallets, then record their balances.
-        </p>
+        <EmptyState
+          icon={<AccountsIcon className="h-5 w-5" />}
+          title="No accounts yet"
+          description="Add your bank accounts, cash and wallets, then record their balances."
+          actionLabel="Add your first account"
+          onAction={() => {
+            document.querySelector<HTMLInputElement>('input[name="account_name"]')?.focus();
+          }}
+        />
       ) : null}
       {state.kind === 'ready' && state.accounts.length > 0 ? (
         <ul aria-label="Accounts" className="space-y-3">

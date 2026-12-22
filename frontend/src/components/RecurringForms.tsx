@@ -32,8 +32,8 @@ import { Field, inputClass, primaryButton, secondaryButton } from './formControl
 import { InlineError } from './SessionNotice.tsx';
 
 const BAND_BADGE: Record<MatchCandidate['band'], string> = {
-  HIGH: 'bg-emerald-50 text-emerald-800',
-  MEDIUM: 'bg-amber-50 text-amber-800',
+  HIGH: 'bg-emerald-500/10 text-emerald-300',
+  MEDIUM: 'bg-amber-500/10 text-amber-300',
   LOW: 'bg-slate-100 text-slate-700',
 };
 
@@ -324,7 +324,7 @@ export function MatchPicker({
     <div
       role="region"
       aria-label={`Match a transaction to ${occurrence.title}`}
-      className="mt-2 space-y-2 rounded-md border border-slate-200 bg-slate-50 p-3"
+      className="mt-2 space-y-2 rounded-xl border border-line bg-slate-50 p-3"
     >
       <InlineError error={error} />
       {candidates === null ? <p className="text-sm text-slate-600">Finding matches…</p> : null}
@@ -424,7 +424,7 @@ export function ManualSettleForm({
   return (
     <form
       aria-label={`Mark ${occurrence.title} settled`}
-      className="mt-2 grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 sm:grid-cols-3 sm:items-end"
+      className="mt-2 grid gap-3 rounded-xl border border-line bg-slate-50 p-3 sm:grid-cols-3 sm:items-end"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();

@@ -9,7 +9,7 @@ export function SessionNotice({ problem }: { problem: Exclude<SessionProblem, nu
       <div className="space-y-3">
         <div
           role="alert"
-          className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-900"
+          className="rounded-md border border-amber-500/30 bg-amber-500/10 p-4 text-amber-200"
         >
           <p className="font-medium">Account deletion in progress</p>
           <p className="mt-1 text-sm">
@@ -22,11 +22,11 @@ export function SessionNotice({ problem }: { problem: Exclude<SessionProblem, nu
     );
   }
   return (
-    <div role="alert" className="text-rose-700">
+    <div role="alert" className="text-rose-400">
       <p>Your session has expired or is no longer valid. Please sign in again.</p>
       <button
         type="button"
-        className="mt-2 rounded-md border border-rose-300 px-3 py-1 text-sm"
+        className="mt-2 rounded-md border border-rose-500/30 px-3 py-1 text-sm"
         onClick={() => {
           void signOut();
         }}
@@ -42,7 +42,7 @@ export function InlineError({ error }: { error: { message: string; code: string 
     return null;
   }
   return (
-    <p role="alert" className="text-sm text-rose-700">
+    <p role="alert" className="text-sm text-rose-400">
       {error.message} <span className="font-mono text-xs">({error.code})</span>
     </p>
   );

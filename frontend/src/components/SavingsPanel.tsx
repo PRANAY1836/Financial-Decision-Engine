@@ -35,6 +35,9 @@ import { browserTimezone, localDate } from '../lib/snapshotForm.ts';
 import type { FieldErrors } from '../lib/transactionForm.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
+import { SavingsIcon } from './icons.tsx';
+import { EmptyState, ProgressRing, SkeletonCard } from './ui.tsx';
+import { deltaAmount, percentOf, toPaise } from '../lib/uiMath.ts';
 
 type LoadState =
   | { kind: 'loading' }
@@ -45,8 +48,8 @@ type LoadState =
 type SessionHandler = (caught: unknown) => boolean;
 
 const ALLOCATION_BADGE: Record<AllocationStatus, string> = {
-  PLANNED: 'bg-sky-50 text-sky-800',
-  COMPLETED: 'bg-emerald-50 text-emerald-800',
+  PLANNED: 'bg-sky-500/10 text-sky-300',
+  COMPLETED: 'bg-emerald-500/10 text-emerald-300',
   SKIPPED: 'bg-slate-100 text-slate-600',
 };
 
@@ -168,10 +171,10 @@ function ProgressBar({ goal }: { goal: SavingsGoal }) {
       aria-valuemax={100}
       aria-valuenow={width}
       aria-valuetext={`${goal.progress_pct}% of the target earmarked`}
-      className="mt-2 h-2 w-full overflow-hidden rounded bg-slate-100"
+      className="mt-2 h-2 w-full overflow-hidden rounded bg-white/5"
     >
       <div
-        className={`h-2 ${goal.is_archived ? 'bg-slate-400' : 'bg-emerald-600'}`}
+        className={`h-2 transition-[width] duration-500 ease-out ${goal.is_archived ? 'bg-slate-400' : 'bg-emerald-500'}`}
         style={{ width: `${String(width)}%` }}
       />
     </div>
@@ -448,10 +451,18 @@ function GoalCard({
     ? (accounts.find((item) => item.id === goal.dedicated_account_id)?.name ?? 'Archived account')
     : null;
 
+  const remaining = deltaAmount(goal.earmarked_total_inr, goal.target_amount_inr);
+
   return (
     <li aria-label={goal.name} className="py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-4">
+          <ProgressRing
+            percent={percentOf(goal.earmarked_total_inr, goal.target_amount_inr) ?? 0}
+            tone="good"
+            label={`${goal.name} ${String(Math.round(percentOf(goal.earmarked_total_inr, goal.target_amount_inr) ?? 0))} percent funded`}
+          />
+          <div className="min-w-0">
           <p className="font-medium">
             {goal.name}
             {goal.is_archived ? (
@@ -467,6 +478,10 @@ function GoalCard({
             {goal.target_date ? ` · by ${goal.target_date}` : ''}
             {account ? ` · ${account}` : ''}
           </p>
+          <p className="mt-0.5 text-xs font-medium tabular-nums text-emerald-400">
+            {toPaise(remaining) > 0n ? `${formatINR(remaining)} to go` : 'Target reached'}
+          </p>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -641,7 +656,7 @@ export function SavingsPanel({ accessToken }: { accessToken: string }) {
 
       <section
         aria-labelledby="new-goal-heading"
-        className="rounded-lg border border-slate-200 p-4"
+        className="rounded-xl border border-line bg-card p-4"
       >
         <h3 id="new-goal-heading" className="mb-3 font-medium">
           New savings goal
@@ -689,15 +704,23 @@ export function SavingsPanel({ accessToken }: { accessToken: string }) {
             Show archived goals
           </label>
         </div>
-        {state.kind === 'loading' ? <p className="text-slate-600">Loading goals…</p> : null}
+        {state.kind === 'loading' ? <SkeletonCard label="Loading goals…" lines={3} /> : null}
         {state.kind === 'error' ? (
-          <div role="alert" className="text-rose-700">
+          <div role="alert" className="text-rose-400">
             <p>Could not load savings goals: {state.error.message}</p>
             <p className="font-mono text-xs">{state.error.code}</p>
           </div>
         ) : null}
         {state.kind === 'ready' && state.goals.length === 0 ? (
-          <p className="text-sm text-slate-500">No savings goals yet.</p>
+          <EmptyState
+            icon={<SavingsIcon className="h-5 w-5" />}
+            title="No savings goals yet"
+            description="Name a target and earmark money towards it; earmarks are kept out of your Safe-to-Spend."
+            actionLabel="Create your first goal"
+            onAction={() => {
+              document.querySelector<HTMLInputElement>('input[name="goal_name"]')?.focus();
+            }}
+          />
         ) : null}
         {state.kind === 'ready' && state.goals.length > 0 ? (
           <ul aria-label="Savings goals" className="divide-y divide-slate-100 text-sm">

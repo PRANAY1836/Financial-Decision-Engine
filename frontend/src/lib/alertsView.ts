@@ -30,9 +30,9 @@ export const SEVERITY_ICONS: Record<AlertSeverity, string> = {
 };
 
 export const SEVERITY_BADGE_CLASSES: Record<AlertSeverity, string> = {
-  CRITICAL: 'bg-rose-100 text-rose-800 ring-rose-300',
-  WARNING: 'bg-amber-100 text-amber-900 ring-amber-300',
-  INFO: 'bg-sky-100 text-sky-800 ring-sky-300',
+  CRITICAL: 'bg-rose-500/20 text-rose-300 ring-rose-500/30',
+  WARNING: 'bg-amber-500/20 text-amber-200 ring-amber-500/30',
+  INFO: 'bg-sky-500/20 text-sky-300 ring-sky-500/30',
 };
 
 export const SEVERITY_CARD_CLASSES: Record<AlertSeverity, string> = {

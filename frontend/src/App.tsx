@@ -1,10 +1,31 @@
 import { AuthProvider } from './auth/AuthProvider.tsx';
 import { useAuth } from './auth/authContext.ts';
 import { getDefaultAuthGateway, type AuthGateway } from './auth/gateway.ts';
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react';
 
 import { AuthPanel } from './components/AuthPanel.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
+import {
+  AccountsIcon,
+  ActivityIcon,
+  AlertsIcon,
+  BudgetsIcon,
+  CategoriesIcon,
+  CloseIcon,
+  ImportIcon,
+  MenuIcon,
+  OverviewIcon,
+  PlusIcon,
+  PrivacyIcon,
+  ProfileIcon,
+  RecurringIcon,
+  SavingsIcon,
+  SimulatorIcon,
+  TransactionsIcon,
+} from './components/icons.tsx';
+import { QuickAddExpense } from './components/QuickAddExpense.tsx';
+import { SkeletonCard } from './components/ui.tsx';
+import { NavContext, type NavActions, type TabId } from './nav/navContext.ts';
 
 
 // Every tab is its own chunk, so the entry bundle holds only the shell (Milestone 12).
@@ -51,153 +72,306 @@ const TransactionsPanel = lazy(() =>
 export const APP_NAME = 'Financial Decision Engine';
 export const APP_TAGLINE = 'Know before you spend';
 
-const TABS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'simulator', label: 'Simulator' },
-  { id: 'alerts', label: 'Alerts' },
-  { id: 'activity', label: 'Activity' },
-  { id: 'account', label: 'Account & Privacy' },
-  { id: 'accounts', label: 'Accounts & Balances' },
-  { id: 'transactions', label: 'Transactions' },
-  { id: 'budgets', label: 'Budgets' },
-  { id: 'recurring', label: 'Recurring' },
-  { id: 'savings', label: 'Savings' },
-  { id: 'import', label: 'Import CSV' },
-  { id: 'categories', label: 'Categories' },
-  { id: 'profile', label: 'Profile' },
-] as const;
-type TabId = (typeof TABS)[number]['id'];
+interface NavItem {
+  id: TabId;
+  label: string;
+  icon: (props: { className?: string }) => ReactNode;
+}
 
-function SignedInWorkspace({ accessToken }: { accessToken: string }) {
-  const [tab, setTab] = useState<TabId>('overview');
+const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+  {
+    label: 'Decision',
+    items: [
+      { id: 'overview', label: 'Overview', icon: OverviewIcon },
+      { id: 'simulator', label: 'Simulator', icon: SimulatorIcon },
+      { id: 'alerts', label: 'Alerts', icon: AlertsIcon },
+    ],
+  },
+  {
+    label: 'Money',
+    items: [
+      { id: 'accounts', label: 'Accounts & Balances', icon: AccountsIcon },
+      { id: 'transactions', label: 'Transactions', icon: TransactionsIcon },
+      { id: 'budgets', label: 'Budgets', icon: BudgetsIcon },
+      { id: 'recurring', label: 'Recurring', icon: RecurringIcon },
+      { id: 'savings', label: 'Savings', icon: SavingsIcon },
+    ],
+  },
+  {
+    label: 'Workspace',
+    items: [
+      { id: 'import', label: 'Import CSV', icon: ImportIcon },
+      { id: 'categories', label: 'Categories', icon: CategoriesIcon },
+      { id: 'activity', label: 'Activity', icon: ActivityIcon },
+      { id: 'profile', label: 'Profile', icon: ProfileIcon },
+      { id: 'account', label: 'Account & Privacy', icon: PrivacyIcon },
+    ],
+  },
+];
+const TAB_LABELS = new Map(NAV_GROUPS.flatMap((g) => g.items).map((i) => [i.id, i.label]));
+
+function Wordmark() {
   return (
-    <div>
-      <div
-        role="tablist"
-        aria-label="Sections"
-        className="mb-5 flex gap-1 overflow-x-auto border-b border-slate-200"
+    <div className="flex items-center gap-3">
+      <span
+        aria-hidden="true"
+        className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500 text-sm font-black tracking-tight text-slate-950"
       >
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            id={`tab-${item.id}`}
-            aria-selected={tab === item.id}
-            aria-controls={`panel-${item.id}`}
-            className={`shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
-              tab === item.id
-                ? 'border-emerald-700 text-emerald-800'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-            onClick={() => {
-              setTab(item.id);
-            }}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        <Suspense
-          fallback={
-            <p role="status" className="text-sm text-slate-600">
-              Loading…
-            </p>
-          }
-        >
-          {tab === 'overview' ? <OverviewPanel accessToken={accessToken} /> : null}
-          {tab === 'simulator' ? <SimulatorPanel accessToken={accessToken} /> : null}
-          {tab === 'alerts' ? <AlertsPanel accessToken={accessToken} /> : null}
-          {tab === 'activity' ? <ActivityPanel accessToken={accessToken} /> : null}
-          {tab === 'account' ? <AccountPanel accessToken={accessToken} /> : null}
-          {tab === 'accounts' ? <AccountsPanel accessToken={accessToken} /> : null}
-          {tab === 'transactions' ? <TransactionsPanel accessToken={accessToken} /> : null}
-          {tab === 'budgets' ? <BudgetsPanel accessToken={accessToken} /> : null}
-          {tab === 'recurring' ? <RecurringPanel accessToken={accessToken} /> : null}
-          {tab === 'savings' ? <SavingsPanel accessToken={accessToken} /> : null}
-          {tab === 'import' ? <ImportCsvPanel accessToken={accessToken} /> : null}
-          {tab === 'categories' ? <CategoriesPanel accessToken={accessToken} /> : null}
-          {tab === 'profile' ? <ProfilePanel accessToken={accessToken} /> : null}
-        </Suspense>
+        FDE
+      </span>
+      <div>
+        <h1 className="text-sm font-semibold leading-tight tracking-tight">{APP_NAME}</h1>
+        <p className="text-xs text-slate-500">{APP_TAGLINE}</p>
       </div>
     </div>
   );
 }
 
-function AccountSection() {
-  const { status, session } = useAuth();
-
-  if (status === 'unconfigured') {
-    return (
-      <p className="text-sm text-slate-600">
-        Sign-in is not configured. Set <code>VITE_SUPABASE_URL</code> and{' '}
-        <code>VITE_SUPABASE_ANON_KEY</code> to enable accounts.
-      </p>
-    );
+function PanelView({ tab, accessToken }: { tab: TabId; accessToken: string }) {
+  switch (tab) {
+    case 'overview':
+      return <OverviewPanel accessToken={accessToken} />;
+    case 'simulator':
+      return <SimulatorPanel accessToken={accessToken} />;
+    case 'alerts':
+      return <AlertsPanel accessToken={accessToken} />;
+    case 'activity':
+      return <ActivityPanel accessToken={accessToken} />;
+    case 'account':
+      return <AccountPanel accessToken={accessToken} />;
+    case 'accounts':
+      return <AccountsPanel accessToken={accessToken} />;
+    case 'transactions':
+      return <TransactionsPanel accessToken={accessToken} />;
+    case 'budgets':
+      return <BudgetsPanel accessToken={accessToken} />;
+    case 'recurring':
+      return <RecurringPanel accessToken={accessToken} />;
+    case 'savings':
+      return <SavingsPanel accessToken={accessToken} />;
+    case 'import':
+      return <ImportCsvPanel accessToken={accessToken} />;
+    case 'categories':
+      return <CategoriesPanel accessToken={accessToken} />;
+    case 'profile':
+      return <ProfilePanel accessToken={accessToken} />;
   }
-  if (status === 'loading') {
-    return <p className="text-sm text-slate-600">Checking your session…</p>;
-  }
-  if (status === 'signedIn' && session) {
-    // Keyed by user: switching accounts always starts from a fresh workspace.
-    return <SignedInWorkspace key={session.userId} accessToken={session.accessToken} />;
-  }
-  return <AuthPanel />;
 }
 
-function UserMenu() {
-  const { status, session, signOut } = useAuth();
-  if (status !== 'signedIn' || !session) {
-    return null;
-  }
+function SignedInApp({
+  accessToken,
+  email,
+  onSignOut,
+}: {
+  accessToken: string;
+  email: string | null;
+  onSignOut: () => void;
+}) {
+  const [tab, setTab] = useState<TabId>('overview');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  // Bumped after a quick-add so the open tab remounts and reloads its data.
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const goTo = useCallback((next: TabId) => {
+    setTab(next);
+    setMenuOpen(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+  const nav = useMemo<NavActions>(
+    () => ({
+      goTo,
+      openQuickAdd: () => {
+        setQuickAddOpen(true);
+      },
+    }),
+    [goTo],
+  );
+
   return (
-    <div className="flex items-center gap-3 text-sm">
-      <span className="text-slate-600">{session.email ?? 'Signed in'}</span>
-      <button
-        type="button"
-        className="rounded-md border border-slate-300 px-3 py-1 hover:bg-slate-100"
-        onClick={() => {
-          void signOut();
-        }}
-      >
-        Sign out
-      </button>
+    <NavContext.Provider value={nav}>
+      <div className="min-h-screen bg-canvas text-slate-900 lg:pl-60">
+        <aside
+          aria-label="Sidebar"
+          className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-line bg-sidebar transition-transform duration-200 lg:translate-x-0 ${
+            menuOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          <div className="flex items-center justify-between px-4 py-5">
+            <Wordmark />
+            <button
+              type="button"
+              aria-label="Close menu"
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-white/5 lg:hidden"
+              onClick={() => {
+                setMenuOpen(false);
+              }}
+            >
+              <CloseIcon className="h-5 w-5" />
+            </button>
+          </div>
+          <nav aria-label="Primary" className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label}>
+                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  {group.label}
+                </p>
+                <div role="tablist" aria-orientation="vertical" aria-label={group.label} className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const selected = tab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        id={`tab-${item.id}`}
+                        aria-selected={selected}
+                        aria-controls={`panel-${item.id}`}
+                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors duration-150 ${
+                          selected
+                            ? 'bg-emerald-500/10 text-emerald-400'
+                            : 'text-slate-600 hover:bg-white/5 hover:text-slate-900'
+                        }`}
+                        onClick={() => {
+                          goTo(item.id);
+                        }}
+                      >
+                        {item.icon({ className: 'h-4 w-4 shrink-0' })}
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+          <div className="space-y-3 border-t border-line p-4">
+            <HealthStatus compact />
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <span className="min-w-0 truncate text-slate-600" title={email ?? undefined}>
+                {email ?? 'Signed in'}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-lg border border-line px-3 py-1 text-slate-700 transition-colors duration-150 hover:bg-white/5"
+                onClick={onSignOut}
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </aside>
+        {menuOpen ? (
+          <button
+            type="button"
+            aria-label="Close menu overlay"
+            tabIndex={-1}
+            className="fixed inset-0 z-30 cursor-default bg-black/60 lg:hidden"
+            onClick={() => {
+              setMenuOpen(false);
+            }}
+          />
+        ) : null}
+
+        <div className="flex min-h-screen flex-col">
+          <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-line bg-canvas/90 px-4 py-3 backdrop-blur sm:px-6">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                aria-label="Open menu"
+                className="rounded-lg p-1.5 text-slate-600 hover:bg-white/5 lg:hidden"
+                onClick={() => {
+                  setMenuOpen(true);
+                }}
+              >
+                <MenuIcon className="h-5 w-5" />
+              </button>
+              <p className="text-base font-semibold tracking-tight">{TAB_LABELS.get(tab)}</p>
+            </div>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-slate-950 transition-colors duration-150 hover:bg-emerald-400"
+              onClick={() => {
+                setQuickAddOpen(true);
+              }}
+            >
+              <PlusIcon className="h-4 w-4" />
+              Log Expense
+            </button>
+          </header>
+          <main
+            role="tabpanel"
+            id={`panel-${tab}`}
+            aria-labelledby={`tab-${tab}`}
+            className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6"
+          >
+            <Suspense fallback={<SkeletonCard label="Loading…" lines={4} />}>
+              <PanelView key={`${tab}-${String(refreshKey)}`} tab={tab} accessToken={accessToken} />
+            </Suspense>
+          </main>
+        </div>
+
+        {quickAddOpen ? (
+          <QuickAddExpense
+            accessToken={accessToken}
+            onClose={() => {
+              setQuickAddOpen(false);
+            }}
+            onLogged={() => {
+              setRefreshKey((key) => key + 1);
+            }}
+            onAddAccount={() => {
+              goTo('accounts');
+            }}
+          />
+        ) : null}
+      </div>
+    </NavContext.Provider>
+  );
+}
+
+function GuestScreen() {
+  const { status } = useAuth();
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,#0f1722_0%,#090d12_60%)] px-4 py-10 text-slate-900">
+      <div className="w-full max-w-md rounded-2xl border border-line bg-card p-8 shadow-2xl shadow-black/40">
+        <div className="mb-6">
+          <Wordmark />
+        </div>
+        {status === 'unconfigured' ? (
+          <p className="text-sm text-slate-600">
+            Sign-in is not configured. Set <code>VITE_SUPABASE_URL</code> and{' '}
+            <code>VITE_SUPABASE_ANON_KEY</code> to enable accounts.
+          </p>
+        ) : status === 'loading' ? (
+          <p className="text-sm text-slate-600">Checking your session…</p>
+        ) : (
+          <AuthPanel />
+        )}
+      </div>
+      <div className="mt-5">
+        <HealthStatus compact />
+      </div>
     </div>
   );
 }
 
 function Shell() {
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-4xl items-start justify-between gap-4 px-6 py-6">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{APP_NAME}</h1>
-            <p className="mt-1 text-slate-600">{APP_TAGLINE}</p>
-          </div>
-          <UserMenu />
-        </div>
-      </header>
-      <main className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-        <section
-          aria-labelledby="system-status-heading"
-          className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
-        >
-          <h2 id="system-status-heading" className="mb-3 text-sm font-medium text-slate-500">
-            System status
-          </h2>
-          <HealthStatus />
-        </section>
-        <section
-          aria-label="Account"
-          className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
-        >
-          <AccountSection />
-        </section>
-      </main>
-    </div>
-  );
+  const { status, session, signOut } = useAuth();
+  if (status === 'signedIn' && session) {
+    // Keyed by user: switching accounts always starts from a fresh workspace.
+    return (
+      <SignedInApp
+        key={session.userId}
+        accessToken={session.accessToken}
+        email={session.email ?? null}
+        onSignOut={() => {
+          void signOut();
+        }}
+      />
+    );
+  }
+  return <GuestScreen />;
 }
 
 interface AppProps {

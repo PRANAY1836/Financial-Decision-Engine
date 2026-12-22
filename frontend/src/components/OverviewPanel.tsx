@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 import {
   fetchSts,
@@ -14,9 +14,14 @@ import {
   type SessionProblem,
 } from '../lib/apiErrors.ts';
 import { formatINR } from '../lib/formatters.ts';
+import { gaugePercent, sumAmounts } from '../lib/uiMath.ts';
+import { useNav } from '../nav/navContext.ts';
 import { DRIVER_KIND_LABELS, formatDay, HORIZON_LABELS, warningLines } from '../lib/stsView.ts';
 import { FreshnessBadge } from './FreshnessBadge.tsx';
+import { OverviewInsights } from './OverviewInsights.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
+import { AccountsIcon } from './icons.tsx';
+import { EmptyState, RadialGauge, SkeletonBlock } from './ui.tsx';
 import { StsCurveChart } from './StsCurveChart.tsx';
 
 type LoadState =
@@ -32,8 +37,8 @@ const CERTAINTY_OPTIONS: { value: IncomeCertainty; label: string }[] = [
 function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset ${
     selected
-      ? 'bg-emerald-700 text-white ring-emerald-700'
-      : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50'
+      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
   }`;
 }
 
@@ -82,7 +87,7 @@ function ScenarioControls({
       </div>
       {sts?.includes_estimated_income ? (
         <span
-          className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300 ring-inset"
+          className="inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-200 ring-1 ring-amber-500/30 ring-inset"
           data-testid="estimated-income-badge"
         >
           ⚠ Includes estimated income — not guaranteed
@@ -92,46 +97,83 @@ function ScenarioControls({
   );
 }
 
-function HeroCard({ sts }: { sts: StsResponse }) {
+function KpiCard({
+  label,
+  value,
+  testId,
+  children,
+}: {
+  label: string;
+  value: string;
+  testId?: string;
+  children?: ReactNode;
+}) {
   return (
-    <section
-      aria-labelledby="sts-hero-heading"
-      className="rounded-lg border border-emerald-200 bg-emerald-50 p-5"
-    >
-      <h3 id="sts-hero-heading" className="text-sm font-medium text-emerald-900">
-        Safe to spend today
-      </h3>
-      <p className="mt-1 text-4xl font-semibold tracking-tight text-emerald-950 tabular-nums">
-        <span data-testid="sts-amount">{formatINR(sts.safe_to_spend_inr)}</span>
-      </p>
-      <p className="mt-1 text-sm text-emerald-900">
-        Keeps at least {formatINR(sts.safety_buffer_inr)} (your safety buffer) through the next{' '}
-        {String(sts.horizon_days)} days. Tightest day: {formatDay(sts.binding_trough_date)}.
-      </p>
-      <dl className="mt-4 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
-        <div>
-          <dt className="text-slate-600">Liquid cash (L) now</dt>
-          <dd className="font-medium tabular-nums">{formatINR(sts.current_liquid_balance_inr)}</dd>
+    <div className="rounded-xl border border-line bg-card p-4 transition-colors duration-150 hover:border-slate-300">
+      <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt>
+      <dd className="mt-1 text-xl font-semibold tabular-nums" data-testid={testId}>
+        {value}
+      </dd>
+      {children ? <div className="mt-1 text-xs text-slate-500">{children}</div> : null}
+    </div>
+  );
+}
+
+function HeroCard({ sts }: { sts: StsResponse }) {
+  const share = gaugePercent(sts.safe_to_spend_inr, sts.current_liquid_balance_inr);
+  const obligationsTotal = sumAmounts(sts.binding_drivers.map((driver) => driver.amount_inr));
+  const checks = warningLines(sts).length;
+  return (
+    <section aria-labelledby="sts-hero-heading" className="space-y-4">
+      <div className="rounded-xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/15 via-card to-card p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-6">
+          <div className="min-w-0 flex-1">
+            <h3 id="sts-hero-heading" className="text-sm font-medium text-emerald-300">
+              Safe to spend today
+            </h3>
+            <p className="mt-1 text-4xl font-semibold tracking-tight tabular-nums text-slate-900 sm:text-5xl">
+              <span data-testid="sts-amount">{formatINR(sts.safe_to_spend_inr)}</span>
+            </p>
+            <p className="mt-2 max-w-xl text-sm text-slate-600">
+              Keeps at least {formatINR(sts.safety_buffer_inr)} (your safety buffer) through the next{' '}
+              {String(sts.horizon_days)} days. Tightest day: {formatDay(sts.binding_trough_date)}.
+            </p>
+          </div>
+          <RadialGauge
+            percent={share}
+            label={`Safe to spend is ${share.toFixed(0)} percent of your liquid cash`}
+          >
+            <span className="text-2xl font-semibold tabular-nums">{share.toFixed(0)}%</span>
+            <span className="text-[11px] text-slate-500">of liquid cash</span>
+          </RadialGauge>
         </div>
-        <div>
-          <dt className="text-slate-600">Unencumbered (U) now</dt>
-          <dd className="font-medium tabular-nums">
+      </div>
+
+      <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <KpiCard label="Liquid cash (L) now" value={formatINR(sts.current_liquid_balance_inr)}>
+          Unencumbered (U) now{' '}
+          <span className="tabular-nums text-slate-700">
             {formatINR(sts.current_unencumbered_balance_inr)}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-slate-600">Earmarked for savings now</dt>
-          <dd className="font-medium tabular-nums">{formatINR(sts.total_earmarked_inr)}</dd>
-        </div>
+          </span>
+        </KpiCard>
+        <KpiCard label="Upcoming obligations" value={formatINR(obligationsTotal)} testId="kpi-obligations">
+          {sts.binding_drivers.length === 0
+            ? 'Nothing holding it down'
+            : `${String(sts.binding_drivers.length)} item(s) holding it down`}
+        </KpiCard>
+        <KpiCard label="Earmarked for savings now" value={formatINR(sts.total_earmarked_inr)}>
+          {checks === 0 ? 'No warnings to check' : `${String(checks)} thing(s) to check`}
+        </KpiCard>
       </dl>
+
       {sts.binding_drivers.length > 0 ? (
-        <div className="mt-4">
-          <h4 className="text-sm font-medium text-slate-700">
+        <div className="rounded-xl border border-line bg-card p-5">
+          <h4 className="text-sm font-semibold text-slate-800">
             What holds it down (on or before {formatDay(sts.binding_trough_date)})
           </h4>
-          <ul className="mt-1 divide-y divide-emerald-100 text-sm">
+          <ul className="mt-2 divide-y divide-line text-sm">
             {sts.binding_drivers.map((driver) => (
-              <li key={`${driver.kind}-${driver.source_id}`} className="flex justify-between py-1">
+              <li key={`${driver.kind}-${driver.source_id}`} className="flex justify-between py-2">
                 <span>
                   {driver.title}{' '}
                   <span className="text-xs text-slate-500">
@@ -160,7 +202,7 @@ function CliffBanner({ sts }: { sts: StsResponse }) {
     return null;
   }
   return (
-    <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-950">
+    <div role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/10 p-4 text-amber-200">
       <p className="font-medium">Horizon cliff on {formatDay(cliff.cliff_date)}</p>
       <p className="mt-1 text-sm">
         Just past your {String(sts.horizon_days)}-day horizon, your unencumbered cash drops to{' '}
@@ -179,16 +221,27 @@ function CliffBanner({ sts }: { sts: StsResponse }) {
 }
 
 function AccountHealth({ sts }: { sts: StsResponse }) {
+  const nav = useNav();
   if (sts.account_summaries.length === 0) {
     return (
-      <p className="text-sm text-slate-600">
-        Add an account and record its balance to see your Safe-to-Spend.
-      </p>
+      <EmptyState
+        icon={<AccountsIcon className="h-5 w-5" />}
+        title="Start with an account"
+        description="Add an account and record its balance to see your Safe-to-Spend."
+        actionLabel="Add your first account"
+        onAction={
+          nav
+            ? () => {
+                nav.goTo('accounts');
+              }
+            : null
+        }
+      />
     );
   }
   return (
-    <table className="w-full text-left text-sm">
-      <caption className="mb-2 text-left text-sm font-medium text-slate-700">
+    <table className="w-full rounded-xl border border-line bg-card text-left text-sm">
+      <caption className="mb-2 text-left text-sm font-semibold text-slate-800">
         Per-account health
       </caption>
       <thead className="text-xs text-slate-500">
@@ -218,7 +271,7 @@ function AccountHealth({ sts }: { sts: StsResponse }) {
                 {formatDay(account.min_balance_date)}
               </span>
               {account.has_account_shortfall ? (
-                <span className="mt-1 inline-flex rounded-full bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-800 ring-1 ring-rose-300 ring-inset">
+                <span className="mt-1 inline-flex rounded-full bg-rose-500/20 px-2 py-0.5 text-xs font-medium text-rose-300 ring-1 ring-rose-500/30 ring-inset">
                   ⛔ Account shortfall
                 </span>
               ) : null}
@@ -306,13 +359,22 @@ export function OverviewPanel({ accessToken }: { accessToken: string }) {
         }}
       />
       {state.kind === 'loading' ? (
-        <p className="text-sm text-slate-600">Calculating your Safe-to-Spend…</p>
+        <div role="status" aria-live="polite" className="space-y-4">
+          <span className="sr-only">Calculating your Safe-to-Spend…</span>
+          <SkeletonBlock className="h-40 w-full rounded-xl" />
+          <div className="grid gap-4 sm:grid-cols-3">
+            <SkeletonBlock className="h-24 rounded-xl" />
+            <SkeletonBlock className="h-24 rounded-xl" />
+            <SkeletonBlock className="h-24 rounded-xl" />
+          </div>
+        </div>
       ) : null}
       {state.kind === 'error' ? <InlineError error={state.error} /> : null}
       {sts ? (
         <>
           <CliffBanner sts={sts} />
           <HeroCard sts={sts} />
+          <OverviewInsights accessToken={accessToken} d0={sts.d0} />
           <StsCurveChart sts={sts} />
           <Warnings sts={sts} />
           <AccountHealth sts={sts} />

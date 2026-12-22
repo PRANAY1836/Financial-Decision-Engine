@@ -21,13 +21,14 @@ import {
 import { formatINR } from '../lib/formatters.ts';
 import { IMPORT_ROW_STATUS_LABELS, TXN_TYPE_LABELS } from '../lib/labels.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
+import { SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 const ROW_BADGE: Record<ImportRowStatus, string> = {
-  VALID: 'bg-emerald-50 text-emerald-800',
-  DUPLICATE: 'bg-amber-50 text-amber-800',
-  ERROR: 'bg-rose-50 text-rose-800',
-  IMPORTED: 'bg-emerald-100 text-emerald-900',
+  VALID: 'bg-emerald-500/10 text-emerald-300',
+  DUPLICATE: 'bg-amber-500/10 text-amber-300',
+  ERROR: 'bg-rose-500/10 text-rose-300',
+  IMPORTED: 'bg-emerald-500/20 text-emerald-300',
   SKIPPED: 'bg-slate-100 text-slate-600',
 };
 
@@ -241,7 +242,7 @@ export function ImportCsvPanel({ accessToken }: { accessToken: string }) {
         </p>
       </div>
 
-      <section aria-labelledby="upload-heading" className="rounded-lg border border-slate-200 p-4">
+      <section aria-labelledby="upload-heading" className="rounded-xl border border-line bg-card p-4">
         <h3 id="upload-heading" className="mb-3 font-medium">
           Upload a statement
         </h3>
@@ -294,7 +295,7 @@ export function ImportCsvPanel({ accessToken }: { accessToken: string }) {
 
       <InlineError error={error} />
       {confirmation ? (
-        <p role="status" className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-900">
+        <p role="status" className="rounded-md bg-emerald-500/10 p-3 text-sm text-emerald-300">
           {confirmation}
         </p>
       ) : null}
@@ -358,7 +359,7 @@ export function ImportCsvPanel({ accessToken }: { accessToken: string }) {
         <h3 id="imports-heading" className="font-medium">
           Recent imports
         </h3>
-        {batches === null ? <p className="text-slate-600">Loading imports…</p> : null}
+        {batches === null ? <SkeletonCard label="Loading imports…" lines={3} /> : null}
         {batches !== null && batches.length === 0 ? (
           <p className="text-sm text-slate-500">No imports yet.</p>
         ) : null}

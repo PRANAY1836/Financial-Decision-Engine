@@ -30,26 +30,26 @@ export const STATUS_DISPLAY: Record<
   SAFE: {
     icon: '✓',
     label: 'Safe',
-    className: 'bg-emerald-100 text-emerald-900 ring-emerald-300',
+    className: 'bg-emerald-500/20 text-emerald-300 ring-emerald-500/30',
     explanation: 'Stays above your safety buffer through the horizon.',
   },
   CLIFF_WARNING: {
     icon: '⚠',
     label: 'Horizon cliff',
-    className: 'bg-amber-100 text-amber-900 ring-amber-300',
+    className: 'bg-amber-500/20 text-amber-200 ring-amber-500/30',
     explanation:
       'Safe within the horizon, but a drop in the 7 days after it goes below your buffer.',
   },
   BREACHES_BUFFER: {
     icon: '⚠',
     label: 'Below your buffer',
-    className: 'bg-orange-100 text-orange-950 ring-orange-300',
+    className: 'bg-orange-500/20 text-orange-200 ring-orange-500/30',
     explanation: 'Your unencumbered cash would dip below your safety buffer.',
   },
   SHORTFALL: {
     icon: '⛔',
     label: 'Shortfall',
-    className: 'bg-rose-100 text-rose-900 ring-rose-300',
+    className: 'bg-rose-500/20 text-rose-300 ring-rose-500/30',
     explanation: 'Your liquid cash would go below ₹0.',
   },
 };
@@ -145,7 +145,7 @@ export function instalments(count: number): string {
 export function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset disabled:opacity-50 ${
     selected
-      ? 'bg-emerald-700 text-white ring-emerald-700'
-      : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50'
+      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
   }`;
 }

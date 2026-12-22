@@ -3,17 +3,17 @@ import type { FreshnessStatus } from '../lib/apiClient.ts';
 const BADGES: Record<FreshnessStatus, { label: string; className: string; title: string }> = {
   FRESH: {
     label: 'Fresh',
-    className: 'bg-emerald-100 text-emerald-800 ring-emerald-300',
+    className: 'bg-emerald-500/20 text-emerald-300 ring-emerald-500/30',
     title: 'Latest balance is less than 7 days old',
   },
   WARNING: {
     label: 'Stale · 7d+',
-    className: 'bg-amber-100 text-amber-900 ring-amber-300',
+    className: 'bg-amber-500/20 text-amber-200 ring-amber-500/30',
     title: 'Latest balance is 7 or more days old',
   },
   CRITICAL: {
     label: 'Critical · 30d+',
-    className: 'bg-rose-100 text-rose-800 ring-rose-300',
+    className: 'bg-rose-500/20 text-rose-300 ring-rose-500/30',
     title: 'Latest balance is 30 or more days old',
   },
   MISSING: {

@@ -66,7 +66,7 @@ export function SnapshotForm({
   return (
     <form
       aria-labelledby={headingId}
-      className="mt-3 grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2"
+      className="mt-3 grid gap-3 rounded-xl border border-line bg-slate-50 p-4 sm:grid-cols-2"
       noValidate
       onSubmit={(event) => {
         event.preventDefault();

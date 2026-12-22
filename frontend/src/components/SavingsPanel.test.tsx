@@ -300,4 +300,28 @@ describe('SavingsPanel', () => {
     renderPanel();
     expect(await screen.findByText('Account deletion in progress')).toBeInTheDocument();
   });
+
+  it('draws a progress ring with % funded and the amount still to go', async () => {
+    routes((url) =>
+      url === `${BASE}/savings-goals`
+        ? jsonResponse(200, [
+            savingsGoal(),
+            savingsGoal({
+              id: 'goal-2',
+              name: 'Laptop',
+              target_amount_inr: '60000.00',
+              earmarked_total_inr: '60000.00',
+              progress_pct: '100.00',
+            }),
+          ])
+        : undefined,
+    );
+    renderPanel();
+
+    const emergency = await screen.findByRole('listitem', { name: 'Emergency fund' });
+    expect(within(emergency).getByRole('img', { name: 'Emergency fund 25 percent funded' })).toHaveTextContent('25%');
+    expect(within(emergency).getByText('₹75,000.00 to go')).toBeInTheDocument();
+    const laptop = screen.getByRole('listitem', { name: 'Laptop' });
+    expect(within(laptop).getByText('Target reached')).toBeInTheDocument();
+  });
 });

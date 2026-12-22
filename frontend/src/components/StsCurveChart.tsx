@@ -17,10 +17,10 @@ import { formatINR } from '../lib/formatters.ts';
 import { chartRows, formatDay, formatShortDay, type ChartRow } from '../lib/stsView.ts';
 
 // Validated categorical slots 1 and 2 (light surface); the buffer is a neutral ink.
-const LIQUID_COLOR = '#257de0';
-const UNENCUMBERED_COLOR = '#f47230';
-const BUFFER_COLOR = '#666666';
-const GRID_COLOR = '#e5e7eb';
+const LIQUID_COLOR = '#60a5fa';
+const UNENCUMBERED_COLOR = '#fb923c';
+const BUFFER_COLOR = '#94a3b8';
+const GRID_COLOR = '#1e2633';
 
 const compactInr = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -35,7 +35,7 @@ function ChartTooltip({ active, payload }: TooltipContentProps) {
     return null;
   }
   return (
-    <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-xs shadow-sm">
+    <div className="rounded-xl border border-line bg-card px-3 py-2 text-xs shadow-sm">
       <p className="font-medium text-slate-900">
         {formatDay(row.date)}
         {row.lookahead ? ' · cliff lookahead' : ''}
@@ -79,21 +79,21 @@ export function StsCurveChart({ sts }: { sts: StsResponse }) {
             <XAxis
               dataKey="date"
               tickFormatter={formatShortDay}
-              tick={{ fontSize: 12, fill: '#475569' }}
+              tick={{ fontSize: 12, fill: '#94a3b8' }}
               minTickGap={24}
             />
             <YAxis
               tickFormatter={(value: number) => compactInr.format(value)}
-              tick={{ fontSize: 12, fill: '#475569' }}
+              tick={{ fontSize: 12, fill: '#94a3b8' }}
               width={72}
             />
             {firstLookahead && lastLookahead ? (
               <ReferenceArea
                 x1={firstLookahead.date}
                 x2={lastLookahead.date}
-                fill="#f1f5f9"
+                fill="#161c27"
                 fillOpacity={0.8}
-                label={{ value: 'Lookahead', position: 'top', fill: '#475569', fontSize: 12 }}
+                label={{ value: 'Lookahead', position: 'top', fill: '#94a3b8', fontSize: 12 }}
               />
             ) : null}
             <ReferenceLine
@@ -103,14 +103,14 @@ export function StsCurveChart({ sts }: { sts: StsResponse }) {
               label={{
                 value: `Safety buffer ${formatINR(sts.safety_buffer_inr)}`,
                 position: 'insideBottomLeft',
-                fill: '#475569',
+                fill: '#94a3b8',
                 fontSize: 12,
               }}
             />
             <Tooltip content={ChartTooltip} />
             <Legend
               wrapperStyle={{ fontSize: 12 }}
-              formatter={(value: string) => <span style={{ color: '#334155' }}>{value}</span>}
+              formatter={(value: string) => <span style={{ color: '#cbd5e1' }}>{value}</span>}
             />
             <Line
               type="stepAfter"

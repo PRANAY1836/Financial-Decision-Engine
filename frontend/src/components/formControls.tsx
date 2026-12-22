@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
 
 export const inputClass =
-  'mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600';
+  'mt-1 w-full rounded-lg border border-line bg-inset px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500';
 export const primaryButton =
-  'rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60';
+  'rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60';
 export const secondaryButton =
-  'rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 disabled:opacity-60';
+  'rounded-lg border border-line px-3 py-1 text-sm text-slate-700 hover:bg-white/5 disabled:opacity-60';
 
 /** Label wraps the control (so getByLabelText works); hint/error sit outside the label. */
 export function Field({
@@ -27,7 +27,7 @@ export function Field({
         {children}
       </label>
       {message ? (
-        <p className={`mt-1 text-xs ${error ? 'text-rose-700' : 'text-slate-500'}`}>{message}</p>
+        <p className={`mt-1 text-xs ${error ? 'text-rose-400' : 'text-slate-500'}`}>{message}</p>
       ) : null}
     </div>
   );

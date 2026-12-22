@@ -19,6 +19,7 @@ import {
   formatUtcTimestamp,
   metadataSummary,
 } from '../lib/activityView.ts';
+import { SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 export const ACTIVITY_PAGE_SIZE = 25;
@@ -37,7 +38,7 @@ function EventRow({ event }: { event: AuditEvent }) {
   const facts = metadataSummary(event);
   return (
     <li
-      className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+      className="rounded-xl border border-line bg-card p-4 shadow-sm"
       data-testid="activity-event"
       data-event-type={event.event_type}
     >
@@ -134,7 +135,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
         <label className="flex flex-col gap-1 text-sm">
           <span className="font-medium text-slate-700">Event</span>
           <select
-            className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
+            className="rounded-md border border-slate-300 bg-card px-2 py-1.5 text-sm"
             value={query.eventType ?? ''}
             onChange={(change) => {
               const value = change.target.value;
@@ -152,7 +153,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
         </label>
         <button
           type="button"
-          className="rounded-md bg-white px-3 py-1.5 text-sm font-medium text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-slate-50"
+          className="rounded-md bg-card px-3 py-1.5 text-sm font-medium text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-white/5"
           disabled={state.kind === 'loading'}
           onClick={() => {
             setState({ kind: 'loading' });
@@ -163,7 +164,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
         </button>
       </div>
       {state.kind === 'loading' ? (
-        <p className="text-sm text-slate-600">Loading activity…</p>
+        <SkeletonCard label="Loading activity…" lines={3} />
       ) : null}
       {state.kind === 'error' ? <InlineError error={state.error} /> : null}
       {page ? (
@@ -186,7 +187,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
             <div className="flex gap-2">
               <button
                 type="button"
-                className="rounded-md bg-white px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-slate-50 disabled:opacity-50"
+                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-white/5 disabled:opacity-50"
                 disabled={page.offset === 0}
                 onClick={() => {
                   load((current) => ({
@@ -199,7 +200,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
               </button>
               <button
                 type="button"
-                className="rounded-md bg-white px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-slate-50 disabled:opacity-50"
+                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-white/5 disabled:opacity-50"
                 disabled={last >= page.total_count}
                 onClick={() => {
                   load((current) => ({

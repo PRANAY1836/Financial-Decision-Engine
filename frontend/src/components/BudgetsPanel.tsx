@@ -26,8 +26,13 @@ import {
 } from '../lib/budgetForm.ts';
 import { formatINR } from '../lib/formatters.ts';
 import { browserTimezone, localDate } from '../lib/snapshotForm.ts';
+import { percentOf, utilizationTone } from '../lib/uiMath.ts';
+import { useNav } from '../nav/navContext.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
+import { BudgetsIcon } from './icons.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
+import { EmptyState, SkeletonCard } from './ui.tsx';
+import { TONE_BAR_CLASS } from '../lib/uiMath.ts';
 
 type LoadState =
   | { kind: 'loading' }
@@ -40,18 +45,14 @@ const PACE_LABELS: Record<PaceStatus, string> = {
   'on-track': 'On track',
 };
 const PACE_BADGE: Record<PaceStatus, string> = {
-  over: 'bg-rose-50 text-rose-800',
-  ahead: 'bg-amber-50 text-amber-800',
-  'on-track': 'bg-emerald-50 text-emerald-800',
-};
-const PACE_BAR: Record<PaceStatus, string> = {
-  over: 'bg-rose-600',
-  ahead: 'bg-amber-500',
-  'on-track': 'bg-emerald-600',
+  over: 'bg-rose-500/10 text-rose-300',
+  ahead: 'bg-amber-500/10 text-amber-300',
+  'on-track': 'bg-emerald-500/10 text-emerald-300',
 };
 
 function PaceBar({ budget, progress }: { budget: Budget; progress: number }) {
-  const status = paceStatus(budget, progress);
+  // Colour follows utilisation: emerald below 75 %, amber 75-99 %, rose at 100 % and over.
+  const tone = utilizationTone(percentOf(budget.spent_inr, budget.limit_inr) ?? 0);
   const width = barWidthPct(budget.utilization_pct);
   return (
     <div className="mt-2">
@@ -62,9 +63,12 @@ function PaceBar({ budget, progress }: { budget: Budget; progress: number }) {
         aria-valuemax={100}
         aria-valuenow={width}
         aria-valuetext={`${budget.utilization_pct}% of the limit used`}
-        className="relative h-2 w-full overflow-hidden rounded bg-slate-100"
+        className="relative h-2 w-full overflow-hidden rounded bg-white/5"
       >
-        <div className={`h-2 ${PACE_BAR[status]}`} style={{ width: `${String(width)}%` }} />
+        <div
+          className={`h-2 transition-[width] duration-500 ease-out ${TONE_BAR_CLASS[tone]}`}
+          style={{ width: `${String(width)}%` }}
+        />
         <div
           aria-hidden="true"
           title="How far through the month"
@@ -181,6 +185,7 @@ function BudgetRow({
 }
 
 export function BudgetsPanel({ accessToken }: { accessToken: string }) {
+  const nav = useNav();
   const [today] = useState(() => localDate(browserTimezone()));
   const [month, setMonth] = useState(() => monthOf(today));
   const [monthInput, setMonthInput] = useState(month);
@@ -360,7 +365,7 @@ export function BudgetsPanel({ accessToken }: { accessToken: string }) {
         </p>
       </div>
 
-      <section aria-labelledby="new-budget-heading" className="rounded-lg border border-slate-200 p-4">
+      <section aria-labelledby="new-budget-heading" className="rounded-xl border border-line bg-card p-4">
         <h3 id="new-budget-heading" className="mb-3 font-medium">
           Set a monthly limit
         </h3>
@@ -423,12 +428,12 @@ export function BudgetsPanel({ accessToken }: { accessToken: string }) {
           <div
             role="alertdialog"
             aria-labelledby="delete-budget-title"
-            className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4"
+            className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4"
           >
-            <p id="delete-budget-title" className="font-medium text-amber-900">
+            <p id="delete-budget-title" className="font-medium text-amber-200">
               Delete the {pendingDelete.category_name} limit for {month}?
             </p>
-            <p className="text-sm text-amber-900">Your transactions are not affected.</p>
+            <p className="text-sm text-amber-200">Your transactions are not affected.</p>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -453,15 +458,29 @@ export function BudgetsPanel({ accessToken }: { accessToken: string }) {
             </div>
           </div>
         ) : null}
-        {state.kind === 'loading' ? <p className="text-slate-600">Loading budgets…</p> : null}
+        {state.kind === 'loading' ? <SkeletonCard label="Loading budgets…" lines={3} /> : null}
         {state.kind === 'error' ? (
-          <div role="alert" className="text-rose-700">
+          <div role="alert" className="text-rose-400">
             <p>Could not load budgets: {state.error.message}</p>
             <p className="font-mono text-xs">{state.error.code}</p>
           </div>
         ) : null}
         {state.kind === 'ready' && state.budgets.length === 0 ? (
-          <p className="text-sm text-slate-500">No limits set for {month} yet.</p>
+          <EmptyState
+            icon={<BudgetsIcon className="h-5 w-5" />}
+            title="No budgets yet"
+            description={`No limits set for ${month} yet.`}
+            actionLabel={
+              categories !== null && available.length === 0 ? 'Add an expense category' : 'Set your first budget'
+            }
+            onAction={() => {
+              if (categories !== null && available.length === 0) {
+                nav?.goTo('categories');
+              } else {
+                document.querySelector<HTMLSelectElement>('select[name="budget_category"]')?.focus();
+              }
+            }}
+          />
         ) : null}
         {state.kind === 'ready' && state.budgets.length > 0 ? (
           <ul aria-label="Budgets" className="divide-y divide-slate-100 text-sm">

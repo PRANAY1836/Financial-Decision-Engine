@@ -31,6 +31,7 @@ import {
   visibleEvidence,
 } from '../lib/alertsView.ts';
 import { formatDay, HORIZON_LABELS } from '../lib/stsView.ts';
+import { SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 type LoadState =
@@ -46,16 +47,16 @@ const CERTAINTY_OPTIONS: { value: IncomeCertainty; label: string }[] = [
 function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset ${
     selected
-      ? 'bg-emerald-700 text-white ring-emerald-700'
-      : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50'
+      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
   }`;
 }
 
 function chipClass(selected: boolean): string {
   return `inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm ring-1 ring-inset ${
     selected
-      ? 'bg-slate-800 text-white ring-slate-800'
-      : 'bg-white text-slate-700 ring-slate-300 hover:bg-slate-50'
+      ? 'bg-[#2b3647] text-white ring-[#2b3647]'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
   }`;
 }
 
@@ -114,7 +115,7 @@ function ScenarioControls({
       </div>
       {alerts?.includes_estimated_income ? (
         <span
-          className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300 ring-inset"
+          className="inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-200 ring-1 ring-amber-500/30 ring-inset"
           data-testid="estimated-income-badge"
         >
           ⚠ Includes estimated income — not guaranteed
@@ -214,7 +215,7 @@ function AlertCard({ alert }: { alert: FinancialAlert }) {
     <li>
       <article
         aria-labelledby={headingId}
-        className={`rounded-lg border border-l-4 border-slate-200 bg-white p-4 ${SEVERITY_CARD_CLASSES[alert.severity]}`}
+        className={`rounded-lg border border-l-4 border-slate-200 bg-card p-4 ${SEVERITY_CARD_CLASSES[alert.severity]}`}
         data-alert-key={alert.alert_key}
       >
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -267,7 +268,7 @@ function AlertList({ alerts, onShowAll }: { alerts: AlertsResponse; onShowAll: (
   if (alerts.summary.total_count === 0) {
     return (
       <div
-        className="rounded-lg border border-emerald-200 bg-emerald-50 p-5 text-emerald-950"
+        className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-5 text-emerald-200"
         data-testid="alerts-empty"
       >
         <p className="font-medium">✓ No alerts</p>
@@ -280,11 +281,11 @@ function AlertList({ alerts, onShowAll }: { alerts: AlertsResponse; onShowAll: (
   }
   if (alerts.alerts.length === 0) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-white p-5" data-testid="alerts-empty">
+      <div className="rounded-xl border border-line bg-card p-5" data-testid="alerts-empty">
         <p className="font-medium text-slate-800">No alerts match this filter.</p>
         <button
           type="button"
-          className="mt-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100"
+          className="mt-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-white/5"
           onClick={onShowAll}
         >
           Show all alerts
@@ -356,7 +357,7 @@ export function AlertsPanel({ accessToken }: { accessToken: string }) {
         }}
       />
       {state.kind === 'loading' ? (
-        <p className="text-sm text-slate-600">Checking your finances for alerts…</p>
+        <SkeletonCard label="Checking your finances for alerts…" lines={3} />
       ) : null}
       {state.kind === 'error' ? <InlineError error={state.error} /> : null}
       {alerts ? (

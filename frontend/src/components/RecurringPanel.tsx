@@ -21,8 +21,11 @@ import {
 import { formatINR } from '../lib/formatters.ts';
 import { CADENCE_LABELS, CERTAINTY_LABELS, SCHEDULE_TYPE_LABELS } from '../lib/labels.ts';
 import { browserTimezone, localDate } from '../lib/snapshotForm.ts';
+import { AccountsIcon, RecurringIcon } from './icons.tsx';
+import { useNav } from '../nav/navContext.ts';
 import { secondaryButton } from './formControls.tsx';
 import { ManualSettleForm, MatchPicker, RuleForm } from './RecurringForms.tsx';
+import { EmptyState, SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 /** Upcoming list horizon: everything still PENDING up to this many days ahead. */
@@ -70,7 +73,7 @@ function RuleRow({
             {rule.end_date ? ` until ${rule.end_date}` : ''}
           </span>
           <span>{accountName}</span>
-          <Badge className="bg-sky-50 text-sky-800">{SCHEDULE_TYPE_LABELS[rule.rule_type]}</Badge>
+          <Badge className="bg-sky-500/10 text-sky-300">{SCHEDULE_TYPE_LABELS[rule.rule_type]}</Badge>
           {rule.certainty ? (
             <Badge className="bg-violet-50 text-violet-800">{CERTAINTY_LABELS[rule.certainty]}</Badge>
           ) : null}
@@ -94,6 +97,7 @@ function RuleRow({
 }
 
 export function RecurringPanel({ accessToken }: { accessToken: string }) {
+  const nav = useNav();
   const [today] = useState(() => localDate(browserTimezone()));
   const [lookups, setLookups] = useState<Lookups | null>(null);
   const [rules, setRules] = useState<RecurringRule[] | null>(null);
@@ -228,7 +232,7 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
             <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span>{occurrence.expected_date}</span>
               <span>{accountNames.get(occurrence.account_id) ?? 'Unknown account'}</span>
-              <Badge className="bg-sky-50 text-sky-800">
+              <Badge className="bg-sky-500/10 text-sky-300">
                 {SCHEDULE_TYPE_LABELS[occurrence.occurrence_type]}
               </Badge>
               {occurrence.certainty ? (
@@ -236,14 +240,14 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
                   {CERTAINTY_LABELS[occurrence.certainty]}
                 </Badge>
               ) : null}
-              {occurrence.is_overdue ? <Badge className="bg-rose-50 text-rose-800">Overdue</Badge> : null}
+              {occurrence.is_overdue ? <Badge className="bg-rose-500/10 text-rose-300">Overdue</Badge> : null}
               {occurrence.rule_id === null ? (
                 <Badge className="bg-slate-100 text-slate-600">One-off</Badge>
               ) : null}
             </p>
           </div>
           <span
-            className={`font-mono text-sm tabular-nums ${incoming ? 'text-emerald-700' : 'text-rose-700'}`}
+            className={`font-mono text-sm tabular-nums ${incoming ? 'text-emerald-400' : 'text-rose-400'}`}
           >
             {incoming ? '+ ' : '− '}
             {formatINR(occurrence.expected_amount_inr)}
@@ -320,9 +324,9 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
           <div
             role="alertdialog"
             aria-labelledby={`skip-${occurrence.id}`}
-            className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-3"
+            className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3"
           >
-            <p id={`skip-${occurrence.id}`} className="text-sm text-amber-900">
+            <p id={`skip-${occurrence.id}`} className="text-sm text-amber-200">
               Skip “{occurrence.title}” on {occurrence.expected_date}? It will no longer be expected.
             </p>
             <button
@@ -356,7 +360,7 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
       <h2 className="text-lg font-semibold">Recurring &amp; Upcoming</h2>
       <InlineError error={error} />
       {notice ? (
-        <p role="status" className="text-sm text-emerald-800">
+        <p role="status" className="text-sm text-emerald-300">
           {notice}
         </p>
       ) : null}
@@ -369,7 +373,7 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
           Pending items up to {String(UPCOMING_DAYS)} days ahead. Settle each one with a matching
           transaction, mark it settled manually, or skip it.
         </p>
-        {occurrences === null ? <p className="text-slate-600">Loading scheduled items…</p> : null}
+        {occurrences === null ? <SkeletonCard label="Loading scheduled items…" lines={3} /> : null}
         {occurrences !== null && occurrences.length === 0 ? (
           <p className="text-sm text-slate-500">Nothing pending in the next {String(UPCOMING_DAYS)} days.</p>
         ) : null}
@@ -402,9 +406,21 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
             Show inactive
           </label>
         </div>
-        {rules === null ? <p className="text-slate-600">Loading rules…</p> : null}
+        {rules === null ? <SkeletonCard label="Loading rules…" lines={3} /> : null}
         {rules !== null && rules.length === 0 ? (
-          <p className="text-sm text-slate-500">No recurring rules yet.</p>
+          <EmptyState
+            icon={<RecurringIcon className="h-5 w-5" />}
+            title="No recurring rules yet"
+            description="Add rent, salary or subscriptions so they count in your Safe-to-Spend."
+            actionLabel={activeAccounts.length === 0 ? 'Add your first account' : 'Add your first rule'}
+            onAction={() => {
+              if (activeAccounts.length === 0) {
+                nav?.goTo('accounts');
+              } else {
+                document.querySelector<HTMLElement>('form[aria-label="New recurring rule"] input, form[aria-label="New recurring rule"] select')?.focus();
+              }
+            }}
+          />
         ) : null}
         {rules !== null && rules.length > 0 ? (
           <ul aria-label="Recurring rules" className="divide-y divide-slate-100 text-sm">
@@ -423,16 +439,20 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
         ) : null}
       </section>
 
-      <section aria-labelledby="new-rule-heading" className="rounded-lg border border-slate-200 p-4">
+      <section aria-labelledby="new-rule-heading" className="rounded-xl border border-line bg-card p-4">
         <h3 id="new-rule-heading" className="mb-3 font-medium">
           New recurring rule
         </h3>
         {lookups === null ? (
-          <p className="text-sm text-slate-600">Loading accounts…</p>
+          <SkeletonCard label="Loading accounts…" lines={3} />
         ) : activeAccounts.length === 0 ? (
-          <p className="text-sm text-slate-600">
-            Add an account under “Accounts &amp; Balances” before scheduling recurring items.
-          </p>
+          <EmptyState
+            icon={<AccountsIcon className="h-5 w-5" />}
+            title="Add an account first"
+            description="Add an account under “Accounts & Balances” before scheduling recurring items."
+            actionLabel="Add your first account"
+            onAction={nav ? () => { nav.goTo('accounts'); } : null}
+          />
         ) : (
           <RuleForm
             accessToken={accessToken}

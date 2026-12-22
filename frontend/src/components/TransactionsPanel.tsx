@@ -23,7 +23,10 @@ import { formatINR } from '../lib/formatters.ts';
 import { TXN_STATUS_LABELS, TXN_TYPE_LABELS } from '../lib/labels.ts';
 import { browserTimezone, localDate } from '../lib/snapshotForm.ts';
 import { MAX_VOID_REASON } from '../lib/transactionForm.ts';
+import { AccountsIcon, TransactionsIcon } from './icons.tsx';
+import { useNav } from '../nav/navContext.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
+import { EmptyState, SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 import { TransactionForm, TransferForm } from './TransactionForms.tsx';
 
@@ -53,8 +56,8 @@ interface PendingVoid {
 }
 
 const STATUS_BADGE: Record<TxnStatus, string> = {
-  POSTED: 'bg-emerald-50 text-emerald-800',
-  PENDING: 'bg-amber-50 text-amber-800',
+  POSTED: 'bg-emerald-500/10 text-emerald-300',
+  PENDING: 'bg-amber-500/10 text-amber-300',
   VOIDED: 'bg-slate-100 text-slate-500',
 };
 
@@ -94,7 +97,7 @@ function TransactionRow({
           <span>{transaction.txn_date}</span>
           <span>{accountName}</span>
           {categoryName ? <span>{categoryName}</span> : null}
-          <Badge className="bg-sky-50 text-sky-800">{TXN_TYPE_LABELS[transaction.txn_type]}</Badge>
+          <Badge className="bg-sky-500/10 text-sky-300">{TXN_TYPE_LABELS[transaction.txn_type]}</Badge>
           <Badge className={STATUS_BADGE[transaction.status]}>
             {TXN_STATUS_LABELS[transaction.status]}
           </Badge>
@@ -106,7 +109,7 @@ function TransactionRow({
       </div>
       <span
         className={`font-mono text-sm tabular-nums ${
-          voided ? '' : transaction.direction === 'DEBIT' ? 'text-rose-700' : 'text-emerald-700'
+          voided ? '' : transaction.direction === 'DEBIT' ? 'text-rose-400' : 'text-emerald-400'
         }`}
       >
         {signedAmount(transaction)}
@@ -149,12 +152,12 @@ function VoidConfirmation({
       role="alertdialog"
       aria-labelledby="void-confirm-title"
       aria-describedby="void-confirm-text"
-      className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4"
+      className="space-y-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4"
     >
-      <p id="void-confirm-title" className="font-medium text-amber-900">
+      <p id="void-confirm-title" className="font-medium text-amber-200">
         {isTransfer ? 'Void transfer?' : 'Void transaction?'}
       </p>
-      <p id="void-confirm-text" className="text-sm text-amber-900">
+      <p id="void-confirm-text" className="text-sm text-amber-200">
         This voids {what}. Voided entries stay in your history but no longer count. This cannot be
         undone.
       </p>
@@ -203,6 +206,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
   const [voiding, setVoiding] = useState(false);
   const [error, setError] = useState<DescribedError | null>(null);
   const [today] = useState(() => localDate(browserTimezone()));
+  const nav = useNav();
 
   const handleSessionProblem = useCallback((caught: unknown): boolean => {
     const found = sessionProblem(caught);
@@ -292,6 +296,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
     return <SessionNotice problem={problem} />;
   }
 
+  const filtersActive = filters.accountId !== '' || filters.txnType !== '' || filters.includeVoided;
   const accountNames = new Map(lookups?.accounts.map((a) => [a.id, a.name]) ?? []);
   const categoryNames = new Map(lookups?.categories.map((c) => [c.id, c.name]) ?? []);
   const activeAccounts = lookups?.accounts.filter((a) => !a.is_archived) ?? [];
@@ -300,7 +305,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
     <div className="space-y-6">
       <h2 className="text-lg font-semibold">Transactions</h2>
 
-      <section aria-labelledby="new-entry-heading" className="rounded-lg border border-slate-200 p-4">
+      <section aria-labelledby="new-entry-heading" className="rounded-xl border border-line bg-card p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 id="new-entry-heading" className="font-medium">
             New entry
@@ -317,7 +322,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
                 type="button"
                 aria-pressed={mode === value}
                 className={`rounded-md px-3 py-1 text-sm ${
-                  mode === value ? 'bg-emerald-700 text-white' : 'border border-slate-300 hover:bg-slate-100'
+                  mode === value ? 'bg-emerald-500 text-slate-950' : 'border border-slate-300 hover:bg-white/5'
                 }`}
                 onClick={() => {
                   setMode(value);
@@ -329,11 +334,15 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
           </div>
         </div>
         {lookups === null ? (
-          <p className="text-sm text-slate-600">Loading accounts…</p>
+          <SkeletonCard label="Loading accounts…" lines={3} />
         ) : activeAccounts.length === 0 ? (
-          <p className="text-sm text-slate-600">
-            Add an account under “Accounts &amp; Balances” before recording transactions.
-          </p>
+          <EmptyState
+            icon={<AccountsIcon className="h-5 w-5" />}
+            title="Add an account first"
+            description="Add an account under “Accounts & Balances” before recording transactions."
+            actionLabel="Add your first account"
+            onAction={nav ? () => { nav.goTo('accounts'); } : null}
+          />
         ) : mode === 'transaction' ? (
           <TransactionForm
             accessToken={accessToken}
@@ -425,15 +434,25 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
           />
         ) : null}
 
-        {state.kind === 'loading' ? <p className="text-slate-600">Loading transactions…</p> : null}
+        {state.kind === 'loading' ? <SkeletonCard label="Loading transactions…" lines={3} /> : null}
         {state.kind === 'error' ? (
-          <div role="alert" className="text-rose-700">
+          <div role="alert" className="text-rose-400">
             <p>Could not load transactions: {state.error.message}</p>
             <p className="font-mono text-xs">{state.error.code}</p>
           </div>
         ) : null}
         {state.kind === 'ready' && state.transactions.length === 0 ? (
-          <p className="text-sm text-slate-500">No transactions match these filters.</p>
+          filtersActive ? (
+            <p className="text-sm text-slate-500">No transactions match these filters.</p>
+          ) : (
+            <EmptyState
+              icon={<TransactionsIcon className="h-5 w-5" />}
+              title="No transactions yet"
+              description="Log your first expense, income or transfer and it will show up here."
+              actionLabel="Log your first expense"
+              onAction={nav ? nav.openQuickAdd : null}
+            />
+          )
         ) : null}
         {state.kind === 'ready' && state.transactions.length > 0 ? (
           <ul aria-label="Transactions" className="divide-y divide-slate-100 text-sm">

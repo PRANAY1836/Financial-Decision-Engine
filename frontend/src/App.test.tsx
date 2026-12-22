@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from './App.tsx';
@@ -90,6 +90,23 @@ describe('App shell', () => {
     expect(alert).toHaveTextContent('NETWORK_ERROR');
   });
 });
+
+// Sidebar order since the dark redesign: Decision, Money, Workspace groups.
+const SIDEBAR_TAB_ORDER = [
+  'Overview',
+  'Simulator',
+  'Alerts',
+  'Accounts & Balances',
+  'Transactions',
+  'Budgets',
+  'Recurring',
+  'Savings',
+  'Import CSV',
+  'Categories',
+  'Activity',
+  'Profile',
+  'Account & Privacy',
+];
 
 describe('App authentication shell', () => {
   beforeEach(() => {
@@ -193,6 +210,32 @@ describe('App authentication shell', () => {
     expect(await screen.findByRole('heading', { name: /profile/i })).toBeInTheDocument();
   });
 
+  it('opens the quick-add expense dialog from the top bar and closes it with Escape', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Log Expense/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Log expense' });
+    expect(dialog).toBeInTheDocument();
+    // routedFetch lists no accounts, so the dialog guides to the next step.
+    fireEvent.click(await screen.findByRole('button', { name: 'Add your first account' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Accounts & Balances' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('keeps the health pill, email and Sign out in the sidebar footer', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    const sidebar = await screen.findByRole('complementary', { name: 'Sidebar' });
+    expect(await within(sidebar).findByText(/Backend healthy/)).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.queryByText('System status')).not.toBeInTheDocument();
+  });
+
   it('keeps Overview first and opens the Simulator second', async () => {
     const fetchMock = routedFetch();
     vi.stubGlobal('fetch', fetchMock);
@@ -239,18 +282,16 @@ describe('App authentication shell', () => {
     );
   });
 
-  it('opens Activity fourth, after Overview, the Simulator and Alerts', async () => {
+  it('lists the sidebar tabs in three groups and opens Activity from Workspace', async () => {
     const fetchMock = routedFetch();
     vi.stubGlobal('fetch', fetchMock);
     render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
 
     const tabs = await screen.findAllByRole('tab');
-    expect(tabs.slice(0, 4).map((tab) => tab.textContent)).toEqual([
-      'Overview',
-      'Simulator',
-      'Alerts',
-      'Activity',
-    ]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(SIDEBAR_TAB_ORDER);
+    expect(screen.getByRole('tablist', { name: 'Decision' })).toBeInTheDocument();
+    expect(screen.getByRole('tablist', { name: 'Money' })).toBeInTheDocument();
+    expect(screen.getByRole('tablist', { name: 'Workspace' })).toBeInTheDocument();
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('tab', { name: 'Activity' }));
     expect(screen.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true');
@@ -262,19 +303,13 @@ describe('App authentication shell', () => {
     );
   });
 
-  it('opens Account & Privacy fifth, after Activity, with the delete-account form', async () => {
+  it('opens Account & Privacy from Workspace with the delete-account form', async () => {
     const fetchMock = routedFetch();
     vi.stubGlobal('fetch', fetchMock);
     render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
 
     const tabs = await screen.findAllByRole('tab');
-    expect(tabs.slice(0, 5).map((tab) => tab.textContent)).toEqual([
-      'Overview',
-      'Simulator',
-      'Alerts',
-      'Activity',
-      'Account & Privacy',
-    ]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(SIDEBAR_TAB_ORDER);
     expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('tab', { name: 'Account & Privacy' }));
     expect(await screen.findByRole('heading', { name: 'Account & Privacy' })).toBeInTheDocument();
@@ -292,7 +327,8 @@ describe('App authentication shell', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Savings' }));
     expect(await screen.findByRole('heading', { name: 'Savings' })).toBeInTheDocument();
-    expect(await screen.findByText('No savings goals yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No savings goals yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create your first goal' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/savings-goals',
       expect.objectContaining({ method: 'GET' }),
@@ -315,7 +351,8 @@ describe('App authentication shell', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Transactions' }));
     expect(screen.getByRole('tab', { name: 'Transactions' })).toHaveAttribute('aria-selected', 'true');
     expect(await screen.findByRole('heading', { name: 'Transactions' })).toBeInTheDocument();
-    expect(await screen.findByText(/No transactions match/)).toBeInTheDocument();
+    expect(await screen.findByText('No transactions yet')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Log your first expense' })).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/transactions?limit=100',
       expect.objectContaining({ method: 'GET' }),
@@ -338,7 +375,8 @@ describe('App authentication shell', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Recurring' }));
     expect(await screen.findByRole('heading', { name: 'Recurring & Upcoming' })).toBeInTheDocument();
-    expect(await screen.findByText('No recurring rules yet.')).toBeInTheDocument();
+    expect(await screen.findByText('No recurring rules yet')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Add your first account' }).length).toBeGreaterThan(0);
     expect(await screen.findByText(/Nothing pending in the next 60 days/)).toBeInTheDocument();
   });
 

@@ -201,4 +201,20 @@ describe('BudgetsPanel', () => {
       expect(screen.queryByRole('heading', { name: 'Budgets' })).toBeNull();
     });
   });
+
+  it('colours each limit by utilisation: emerald under 75 %, amber 75-99 %, rose from 100 %', async () => {
+    routes([
+      budget({ id: 'b1', category_id: 'cat-1', category_name: 'Groceries', limit_inr: '1000.00', spent_inr: '740.00', utilization_pct: '74.00' }),
+      budget({ id: 'b2', category_id: 'cat-2', category_name: 'Dining', limit_inr: '1000.00', spent_inr: '750.00', utilization_pct: '75.00' }),
+      budget({ id: 'b3', category_id: 'cat-5', category_name: 'Travel', limit_inr: '1000.00', spent_inr: '1000.00', utilization_pct: '100.00' }),
+    ]);
+    renderPanel();
+
+    const fill = async (name: string) =>
+      (await within(await screen.findByRole('listitem', { name })).findByRole('progressbar'))
+        .firstElementChild;
+    expect(await fill('Groceries')).toHaveClass('bg-emerald-500');
+    expect(await fill('Dining')).toHaveClass('bg-amber-500');
+    expect(await fill('Travel')).toHaveClass('bg-rose-500');
+  });
 });

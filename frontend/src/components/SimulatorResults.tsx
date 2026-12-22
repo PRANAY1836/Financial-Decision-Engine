@@ -18,6 +18,7 @@ import {
   type PlanKey,
 } from '../lib/simulatorView.ts';
 import { formatDay } from '../lib/stsView.ts';
+import { deltaAmount, toPaise } from '../lib/uiMath.ts';
 import { SimulatorChart } from './SimulatorChart.tsx';
 
 function StatusBadge({ status }: { status: SimulationStatus }) {
@@ -89,7 +90,7 @@ function Card({ id, title, children }: { id: string; title: string; children: Re
   return (
     <section
       aria-labelledby={id}
-      className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+      className="rounded-xl border border-line bg-card p-4 shadow-sm"
     >
       <h4 id={id} className="font-medium text-slate-900">
         {title}
@@ -282,6 +283,113 @@ function EmiLoanDetails({ emi }: { emi: EmiEvaluation }) {
 }
 
 /** Cash Now vs Delayed vs EMI side by side, the comparison chart and the full EMI loan. */
+const VERDICT_CALLOUT: Record<SimulationStatus, { text: string; className: string }> = {
+  SAFE: {
+    text: 'Looks safe: paying now keeps you above your safety buffer.',
+    className: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200',
+  },
+  CLIFF_WARNING: {
+    text: 'Proceed with care: safe within the horizon, but a drop just after it goes below your buffer.',
+    className: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  },
+  BREACHES_BUFFER: {
+    text: 'Not advised: paying now takes your cash below your safety buffer.',
+    className: 'border-orange-500/30 bg-orange-500/10 text-orange-200',
+  },
+  SHORTFALL: {
+    text: 'Do not pay now: it would overdraw your liquid cash.',
+    className: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
+  },
+};
+
+const AFTER_BAR: Record<SimulationStatus, string> = {
+  SAFE: 'bg-emerald-500',
+  CLIFF_WARNING: 'bg-amber-500',
+  BREACHES_BUFFER: 'bg-orange-500',
+  SHORTFALL: 'bg-rose-500',
+};
+
+/** Safe-to-Spend before and after paying now, with the change and a plain verdict. */
+export function ImpactComparison({ simulation }: { simulation: SimulationResponse }) {
+  const before = simulation.baseline.safe_to_spend_inr;
+  const after = simulation.cash_now.post_purchase_sts_inr;
+  const delta = deltaAmount(before, after);
+  const deltaPaise = toPaise(delta);
+  const beforePaise = toPaise(before);
+  const afterPaise = toPaise(after);
+  const scale = [beforePaise, afterPaise, 1n].reduce((a, b) => (a > b ? a : b));
+  const width = (paise: bigint) =>
+    paise <= 0n ? 0 : Math.max(2, Number((paise * 10000n) / scale) / 100);
+  const status = simulation.cash_now.status;
+  const callout = VERDICT_CALLOUT[status];
+  const deltaClass =
+    deltaPaise < 0n
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : deltaPaise > 0n
+        ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+        : 'bg-white/5 text-slate-600 ring-line';
+  return (
+    <section
+      aria-labelledby="impact-heading"
+      data-testid="impact-comparison"
+      className="rounded-xl border border-line bg-card p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 id="impact-heading" className="text-sm font-semibold text-slate-800">
+          Safe-to-Spend: before vs after paying now
+        </h4>
+        <span
+          data-testid="impact-delta"
+          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-sm font-semibold tabular-nums ring-1 ring-inset ${deltaClass}`}
+        >
+          {deltaPaise > 0n ? '+' : ''}
+          {formatINR(delta)}
+        </span>
+      </div>
+      <dl className="mt-4 space-y-3 text-sm">
+        <div>
+          <div className="mb-1 flex justify-between text-slate-600">
+            <dt>Before</dt>
+            <dd className="tabular-nums text-slate-900">{formatINR(before)}</dd>
+          </div>
+          <div
+            role="img"
+            aria-label="Safe-to-Spend before the purchase"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-white/5"
+          >
+            <div
+              className="h-full rounded-full bg-emerald-500 transition-[width] duration-500 ease-out"
+              style={{ width: `${String(width(beforePaise))}%` }}
+            />
+          </div>
+        </div>
+        <div>
+          <div className="mb-1 flex justify-between text-slate-600">
+            <dt>After</dt>
+            <dd className="tabular-nums text-slate-900">{formatINR(after)}</dd>
+          </div>
+          <div
+            role="img"
+            aria-label="Safe-to-Spend after the purchase"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-white/5"
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-500 ease-out ${AFTER_BAR[status]}`}
+              style={{ width: `${String(width(afterPaise))}%` }}
+            />
+          </div>
+        </div>
+      </dl>
+      <p
+        data-testid="impact-verdict"
+        className={`mt-4 rounded-lg border px-3 py-2 text-sm ${callout.className}`}
+      >
+        {callout.text}
+      </p>
+    </section>
+  );
+}
+
 export function SimulationResults({
   simulation,
   title,
@@ -306,19 +414,20 @@ export function SimulationResults({
         </p>
         {simulation.includes_estimated_income ? (
           <span
-            className="mt-2 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300 ring-inset"
+            className="mt-2 inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-200 ring-1 ring-amber-500/30 ring-inset"
             data-testid="results-estimated-income"
           >
             ⚠ Includes estimated income — not guaranteed
           </span>
         ) : null}
       </div>
+      <ImpactComparison simulation={simulation} />
       <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="baseline-summary">
         Without this purchase your Safe-to-Spend is{' '}
         <strong className="tabular-nums">{formatINR(simulation.baseline.safe_to_spend_inr)}</strong>
         <StatusBadge status={simulation.baseline.status} />
       </p>
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 2xl:grid-cols-3">
         <CashNowCard simulation={simulation} />
         <DelayedCard simulation={simulation} />
         <EmiCard simulation={simulation} />

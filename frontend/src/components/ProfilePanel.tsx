@@ -9,6 +9,7 @@ import {
   updateProfile,
   type Profile,
 } from '../lib/apiClient.ts';
+import { SkeletonCard } from './ui.tsx';
 import { formatINR } from '../lib/formatters.ts';
 import {
   buildProfileUpdate,
@@ -27,7 +28,7 @@ type LoadState =
 type FieldErrors = Partial<Record<keyof ProfileFormValues, string>>;
 
 const inputClass =
-  'mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600';
+  'mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500';
 
 const TIMEZONES = listTimezones();
 
@@ -67,7 +68,7 @@ function Field({
         {children}
       </label>
       {message ? (
-        <p className={`mt-1 text-xs ${error ? 'text-rose-700' : 'text-slate-500'}`}>{message}</p>
+        <p className={`mt-1 text-xs ${error ? 'text-rose-400' : 'text-slate-500'}`}>{message}</p>
       ) : null}
     </div>
   );
@@ -100,12 +101,12 @@ export function ProfilePanel({ accessToken }: { accessToken: string }) {
   }, [accessToken]);
 
   if (state.kind === 'loading') {
-    return <p className="text-slate-600">Loading your profile…</p>;
+    return <SkeletonCard label="Loading your profile…" lines={3} />;
   }
 
   if (state.kind === 'locked') {
     return (
-      <div role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-4 text-amber-900">
+      <div role="alert" className="rounded-md border border-amber-500/30 bg-amber-500/10 p-4 text-amber-200">
         <p className="font-medium">Account deletion in progress</p>
         <p className="mt-1 text-sm">
           This account has been scheduled for deletion and can no longer be used.
@@ -117,11 +118,11 @@ export function ProfilePanel({ accessToken }: { accessToken: string }) {
 
   if (state.kind === 'expired') {
     return (
-      <div role="alert" className="text-rose-700">
+      <div role="alert" className="text-rose-400">
         <p>Your session has expired or is no longer valid. Please sign in again.</p>
         <button
           type="button"
-          className="mt-2 rounded-md border border-rose-300 px-3 py-1 text-sm"
+          className="mt-2 rounded-md border border-rose-500/30 px-3 py-1 text-sm"
           onClick={() => {
             void signOut();
           }}
@@ -134,7 +135,7 @@ export function ProfilePanel({ accessToken }: { accessToken: string }) {
 
   if (state.kind === 'error') {
     return (
-      <div role="alert" className="text-rose-700">
+      <div role="alert" className="text-rose-400">
         <p>Could not load your profile: {state.message}</p>
         <p className="font-mono text-xs">
           {state.code}
@@ -281,13 +282,13 @@ export function ProfilePanel({ accessToken }: { accessToken: string }) {
           <button
             type="submit"
             disabled={saving}
-            className="rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+            className="rounded-md bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
           >
             {saving ? 'Saving…' : 'Save changes'}
           </button>
-          {saveMessage ? <p className="text-sm text-emerald-700">{saveMessage}</p> : null}
+          {saveMessage ? <p className="text-sm text-emerald-400">{saveMessage}</p> : null}
           {saveError ? (
-            <p role="alert" className="text-sm text-rose-700">
+            <p role="alert" className="text-sm text-rose-400">
               Could not save: {saveError}
             </p>
           ) : null}

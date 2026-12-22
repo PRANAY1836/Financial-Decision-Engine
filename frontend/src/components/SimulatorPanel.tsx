@@ -34,7 +34,9 @@ import { browserTimezone, localDate } from '../lib/snapshotForm.ts';
 import { formatDay } from '../lib/stsView.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
+import { SimulatorIcon } from './icons.tsx';
 import { SimulationResults } from './SimulatorResults.tsx';
+import { EmptyState } from './ui.tsx';
 
 interface Shown {
   simulation: SimulationResponse;
@@ -56,6 +58,13 @@ const CERTAINTY_LABELS: Record<IncomeCertainty, string> = {
 type TextField = {
   [K in keyof SimulatorFormValues]: SimulatorFormValues[K] extends string ? K : never;
 }[keyof SimulatorFormValues];
+
+const QUICK_AMOUNTS = [
+  { label: '₹1,000', value: '1000' },
+  { label: '₹5,000', value: '5000' },
+  { label: '₹15,000', value: '15000' },
+  { label: '₹50,000', value: '50000' },
+] as const;
 
 function ScenarioForm({
   values,
@@ -81,26 +90,48 @@ function ScenarioForm({
   return (
     <form
       aria-label="Purchase to simulate"
-      className="space-y-4 rounded-lg border border-slate-200 bg-slate-50 p-4"
+      className="space-y-4 rounded-xl border border-line bg-card p-5"
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
         onEvaluate();
       }}
     >
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Field label="What are you buying?" error={errors.title} hint="Needed only to save it.">
           <input className={inputClass} name="title" placeholder="Laptop" {...text('title')} />
         </Field>
-        <Field label="Price (₹)" error={errors.purchaseAmountInr}>
-          <input
-            className={inputClass}
-            name="purchase_amount_inr"
-            inputMode="decimal"
-            placeholder="60000"
-            {...text('purchaseAmountInr')}
-          />
-        </Field>
+        <div>
+          <div role="group" aria-label="Quick amounts" className="mb-1 flex flex-wrap gap-1.5">
+            {QUICK_AMOUNTS.map((preset) => (
+              <button
+                key={preset.value}
+                type="button"
+                aria-label={`Set price to ${preset.label}`}
+                aria-pressed={values.purchaseAmountInr === preset.value}
+                className={`rounded-full px-3 py-1 text-xs font-medium tabular-nums ring-1 ring-inset transition-colors duration-150 ${
+                  values.purchaseAmountInr === preset.value
+                    ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
+                    : 'bg-inset text-slate-700 ring-line hover:bg-white/5'
+                }`}
+                onClick={() => {
+                  onChange({ ...values, purchaseAmountInr: preset.value });
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <Field label="Price (₹)" error={errors.purchaseAmountInr}>
+            <input
+              className={inputClass}
+              name="purchase_amount_inr"
+              inputMode="decimal"
+              placeholder="60000"
+              {...text('purchaseAmountInr')}
+            />
+          </Field>
+        </div>
         <Field
           label="Purchase date"
           error={errors.targetDate}
@@ -147,7 +178,7 @@ function ScenarioForm({
         </div>
         {values.incomeCertainty === 'INCLUDE_ESTIMATED' ? (
           <span
-            className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300 ring-inset"
+            className="inline-flex items-center rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-200 ring-1 ring-amber-500/30 ring-inset"
             data-testid="estimated-income-caution"
           >
             ⚠ Counts estimated income — it may not arrive
@@ -166,7 +197,7 @@ function ScenarioForm({
         Compare with an EMI
       </label>
       {values.withEmi ? (
-        <fieldset className="grid grid-cols-1 gap-4 rounded-md border border-slate-200 bg-white p-4 sm:grid-cols-2">
+        <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-line bg-card p-4 sm:grid-cols-2">
           <legend className="px-1 text-sm font-medium text-slate-700">EMI terms</legend>
           <Field label="EMI type">
             <select
@@ -310,7 +341,7 @@ function SavedScenarios({
         <p className="text-sm text-slate-600">No saved scenarios yet.</p>
       ) : null}
       {scenarios && scenarios.length > 0 ? (
-        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
+        <ul className="divide-y divide-slate-100 rounded-xl border border-line bg-card">
           {scenarios.map((scenario) => (
             <li
               key={scenario.id}
@@ -510,6 +541,8 @@ export function SimulatorPanel({ accessToken }: { accessToken: string }) {
           or pay in EMIs. Simulating never changes your accounts or transactions.
         </p>
       </div>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:items-start">
+        <div className="space-y-6">
       <ScenarioForm
         values={values}
         errors={errors}
@@ -523,14 +556,11 @@ export function SimulatorPanel({ accessToken }: { accessToken: string }) {
         }}
       />
       {notice ? (
-        <p role="status" className="text-sm text-emerald-800">
+        <p role="status" className="text-sm text-emerald-300">
           {notice}
         </p>
       ) : null}
       <InlineError error={error} />
-      {shown ? (
-        <SimulationResults key={shown.key} simulation={shown.simulation} title={shown.title} />
-      ) : null}
       <SavedScenarios
         scenarios={scenarios}
         includeArchived={includeArchived}
@@ -549,6 +579,20 @@ export function SimulatorPanel({ accessToken }: { accessToken: string }) {
           void archive(scenario);
         }}
       />
+        </div>
+        <div className="space-y-6">
+      {shown ? (
+        <SimulationResults key={shown.key} simulation={shown.simulation} title={shown.title} />
+      ) : null}
+          {shown ? null : (
+            <EmptyState
+              icon={<SimulatorIcon className="h-5 w-5" />}
+              title="See the impact before you spend"
+              description="Enter a price (or tap a quick amount) and a date, then Evaluate to compare Safe-to-Spend before and after."
+            />
+          )}
+        </div>
+      </div>
     </div>
   );
 }

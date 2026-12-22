@@ -16,3 +16,6 @@ if (!('ResizeObserver' in globalThis)) {
 afterEach(() => {
   cleanup();
 });
+
+// jsdom does not implement window.scrollTo (the shell scrolls to the top on navigation).
+window.scrollTo = () => undefined;

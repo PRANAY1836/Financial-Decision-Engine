@@ -14,6 +14,7 @@ import {
   type SessionProblem,
 } from '../lib/apiErrors.ts';
 import { Field, inputClass, primaryButton, secondaryButton } from './formControls.tsx';
+import { SkeletonCard } from './ui.tsx';
 import { InlineError, SessionNotice } from './SessionNotice.tsx';
 
 const GROUPS: { kind: CategoryKind; title: string }[] = [
@@ -67,7 +68,7 @@ function CategoryGroup({
     </li>
   );
   return (
-    <section aria-labelledby={headingId} className="rounded-lg border border-slate-200 p-4">
+    <section aria-labelledby={headingId} className="rounded-xl border border-line bg-card p-4">
       <h3 id={headingId} className="font-medium">
         {title}
       </h3>
@@ -206,9 +207,9 @@ export function CategoriesPanel({ accessToken }: { accessToken: string }) {
         </div>
       </form>
       <InlineError error={error} />
-      {state.kind === 'loading' ? <p className="text-slate-600">Loading categories…</p> : null}
+      {state.kind === 'loading' ? <SkeletonCard label="Loading categories…" lines={3} /> : null}
       {state.kind === 'error' ? (
-        <div role="alert" className="text-rose-700">
+        <div role="alert" className="text-rose-400">
           <p>Could not load categories: {state.error.message}</p>
           <p className="font-mono text-xs">{state.error.code}</p>
         </div>

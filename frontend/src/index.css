@@ -1,1 +1,53 @@
 @import 'tailwindcss';
+
+/*
+ * Dark fintech theme. The panels were written against Tailwind's light slate
+ * ramp, so the ramp is inverted here (50 = deepest surface, 900 = brightest
+ * text) instead of touching every class; semantic accents use Tailwind's
+ * emerald / amber / rose.
+ */
+@theme {
+  --color-canvas: #090d12;
+  --color-sidebar: #0d1117;
+  --color-card: #11161f;
+  --color-inset: #0b0f15;
+  --color-line: #1e2633;
+
+  --color-slate-50: #0b0f15;
+  --color-slate-100: #161c27;
+  --color-slate-200: #1e2633;
+  --color-slate-300: #2b3647;
+  --color-slate-400: #7a8ba3;
+  --color-slate-500: #94a3b8;
+  --color-slate-600: #a3b1c6;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e2e8f0;
+  --color-slate-900: #f8fafc;
+
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: var(--color-canvas);
+  }
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-slate-900);
+    -webkit-font-smoothing: antialiased;
+  }
+  input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']),
+  select,
+  textarea {
+    background-color: var(--color-inset);
+    border-color: var(--color-line);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-slate-400);
+  }
+  ::selection {
+    background-color: rgb(16 185 129 / 0.35);
+  }
+}

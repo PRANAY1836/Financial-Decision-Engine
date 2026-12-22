@@ -402,4 +402,29 @@ describe('SimulatorPanel', () => {
     expect(await screen.findByText('Account deletion in progress')).toBeInTheDocument();
     expect(screen.queryByRole('form', { name: 'Purchase to simulate' })).toBeNull();
   });
+
+  it('fills the price from a quick-amount chip and shows the before-vs-after impact', async () => {
+    const fetchMock = routes();
+    renderPanel();
+
+    expect(screen.getByText('See the impact before you spend')).toBeInTheDocument();
+    for (const [label, value] of [
+      ['₹1,000', '1000'],
+      ['₹5,000', '5000'],
+      ['₹15,000', '15000'],
+      ['₹50,000', '50000'],
+    ] as const) {
+      fireEvent.click(screen.getByRole('button', { name: `Set price to ${label}` }));
+      expect(screen.getByLabelText('Price (₹)')).toHaveValue(value);
+    }
+    expect(screen.getByRole('button', { name: 'Set price to ₹50,000' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Set price to ₹1,000' })).toHaveAttribute('aria-pressed', 'false');
+
+    type('Purchase date', '2026-03-17');
+    simulate();
+    expect(await screen.findByTestId('impact-comparison')).toBeInTheDocument();
+    expect(screen.getByTestId('impact-delta')).toHaveTextContent('-₹60,000.00');
+    expect(screen.queryByText('See the impact before you spend')).not.toBeInTheDocument();
+    expect(calls(fetchMock, 'POST', '/simulator/evaluate')).toHaveLength(1);
+  });
 });

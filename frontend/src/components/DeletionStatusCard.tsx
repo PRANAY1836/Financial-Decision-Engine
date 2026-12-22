@@ -18,8 +18,8 @@ type LoadState =
   | { kind: 'error' };
 
 const TONE_CLASSES: Record<DeletionTone, string> = {
-  progress: 'border-amber-300 bg-amber-50 text-amber-950',
-  attention: 'border-rose-300 bg-rose-50 text-rose-950',
+  progress: 'border-amber-500/30 bg-amber-500/10 text-amber-200',
+  attention: 'border-rose-500/30 bg-rose-500/10 text-rose-200',
   done: 'border-slate-300 bg-slate-50 text-slate-900',
 };
 
@@ -120,7 +120,7 @@ export function DeletionStatusCard({
       {state.kind !== 'loading' ? (
         <button
           type="button"
-          className="rounded-md bg-white px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-slate-50"
+          className="rounded-md bg-card px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-white/5"
           onClick={() => {
             setState((current) => (current.kind === 'ready' ? current : { kind: 'loading' }));
             setReload((count) => Math.max(count, 0) + 1);

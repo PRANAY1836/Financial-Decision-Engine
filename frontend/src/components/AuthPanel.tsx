@@ -5,7 +5,7 @@ import { useAuth } from '../auth/authContext.ts';
 type Mode = 'signIn' | 'signUp';
 
 const inputClass =
-  'mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600';
+  'mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm shadow-sm focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500';
 
 export function AuthPanel() {
   const { signIn, signUp } = useAuth();
@@ -47,7 +47,7 @@ export function AuthPanel() {
   }
 
   return (
-    <div className="max-w-sm">
+    <div>
       <h2 id="account-heading" className="text-lg font-semibold">
         {isSignUp ? 'Create your account' : 'Sign in'}
       </h2>
@@ -89,15 +89,15 @@ export function AuthPanel() {
           />
         </label>
         {error ? (
-          <p role="alert" className="text-sm text-rose-700">
+          <p role="alert" className="text-sm text-rose-400">
             {error}
           </p>
         ) : null}
-        {notice ? <p className="text-sm text-emerald-700">{notice}</p> : null}
+        {notice ? <p className="text-sm text-emerald-400">{notice}</p> : null}
         <button
           type="submit"
           disabled={busy}
-          className="w-full rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+          className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors duration-150 hover:bg-emerald-400 disabled:opacity-60"
         >
           {busy ? 'Please wait…' : isSignUp ? 'Create account' : 'Sign in'}
         </button>
@@ -106,7 +106,7 @@ export function AuthPanel() {
         {isSignUp ? 'Already have an account?' : 'New here?'}{' '}
         <button
           type="button"
-          className="font-medium text-emerald-700 underline"
+          className="font-medium text-emerald-400 underline"
           onClick={() => {
             switchMode(isSignUp ? 'signIn' : 'signUp');
           }}
