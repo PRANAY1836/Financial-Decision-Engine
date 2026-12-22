@@ -1,21 +1,34 @@
 # Deployment
 
-> **Status:** written in Milestone 12 from the repository as it stands. **Nothing described here has been
-> deployed or run against Supabase, Render or Vercel**; every step below is a plan to follow, not a
-> record of a completed deployment. Hosting choices follow [ADR-0008](decisions/ADR-0008.md)
-> (development tiers; paid plans before any external user; weekly `pg_dump`).
+> **Status:** deployed on free tiers, with the account-deletion worker switched off. The app is live at
+> <https://financial-decision-engine-tau.vercel.app>. The steps below are how to provision an environment
+> from scratch. Hosting choices follow [ADR-0008](decisions/ADR-0008.md) (development tiers; paid plans
+> before any external user; weekly `pg_dump`).
+
+Checked on 2026-12-23 with public, unauthenticated requests:
+
+| Check | Result |
+|-------|--------|
+| Frontend | 200, with `nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer` |
+| `GET /api/v1/health` | 200, `database: connected`, `environment: production` |
+| `GET /api/v1/me` without a token | 401 `UNAUTHORIZED` |
+| API headers | The same three, plus `Cache-Control: no-store` and `X-Request-ID` |
+| CORS | The Vercel origin is allowed; another origin is not |
+| `/api/v1/docs` and the OpenAPI document | 404, as intended in production |
+
+That check did not cover signed-in use, the live migration revision or role grants, backups, or the
+deletion worker.
 
 ## 1. Target architecture
 
 | Part | Host | What runs |
 |------|------|-----------|
-| Database and Auth | **Supabase** (PostgreSQL 16 + Auth) | the `app` schema, the nine Alembic revisions, Supabase Auth (JWKS signing keys) |
-| API | **Render** web service, region **Oregon (US West)** | `uvicorn app.main:create_app --factory` from `backend/` |
-| Deletion worker | **Render** background worker, same region | `python -m app.workers.account_deletion` from `backend/` (a separate process; never inside the API) |
-| Frontend | **Vercel** | the Vite build of `frontend/` (static) |
+| Database and Auth | **Supabase** Free, `us-west-1` (PostgreSQL 16 + Auth) | the `app` schema, the nine Alembic revisions, Supabase Auth (JWKS signing keys) |
+| API | **Render** Free web service, region **Oregon (US West)** | `uvicorn app.main:create_app --factory` from `backend/` |
+| Deletion worker | **Not running.** Needs a paid **Render** background worker, same region | `python -m app.workers.account_deletion` from `backend/` (a separate process; never inside the API) |
+| Frontend | **Vercel** Hobby | the Vite build of `frontend/` (static) |
 
-Keep the database and both Render services in the same region (put the Supabase project in a US West
-region too) so each request is a short round trip. The browser talks to Supabase **only for Auth** and to
+Keep the database close to the Render services (a US West Supabase region) so each request is a short round trip. The browser talks to Supabase **only for Auth** and to
 the API for every piece of data.
 
 The four database login roles are separate on purpose: `fde_migrator` (migrations only), `fde_api_role`
@@ -57,7 +70,8 @@ this order. Passwords come from your secret store; nothing is typed on a command
 
 1. **Create the Supabase project** (PostgreSQL 16). Enable Auth with email sign-in and use the project's
    **asymmetric signing keys** (the API accepts RS256/ES256 only and rejects HS256 shared secrets). Note
-   the project URL, the anon key and the service role key.
+   the project URL, the anon key and the service role key. Turn off the project's **Data API**: nothing here
+   uses it (the API connects to PostgreSQL directly, and the browser uses Auth only).
 2. **Bootstrap the roles and schema** as the bootstrap role (a superuser on a self-hosted server; on
    Supabase see §3.1):
 
@@ -85,11 +99,12 @@ this order. Passwords come from your secret store; nothing is typed on a command
    * the repository's [`render.yaml`](../render.yaml) Blueprint defines this service (`fde-api`, Oregon, one
      instance); every variable in it is `sync: false`, so you enter the values in the Render dashboard;
    * build: `pip install uv && uv sync --frozen --no-dev` (from `backend/`);
-   * start: `uv run uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`;
+   * start: `uv run --no-dev uvicorn app.main:create_app --factory --host 0.0.0.0 --port $PORT --proxy-headers`;
+   * `FORWARDED_ALLOW_IPS=*` is already set in the Blueprint, so uvicorn trusts Render's proxy headers;
    * health check path: `/api/v1/health`;
    * set `APP_ENV=production` (this also turns off `/api/v1/docs` and the OpenAPI document).
 
-   `--proxy-headers` makes the rate limiter see the real client address for unauthenticated calls instead
+   Together with `FORWARDED_ALLOW_IPS`, `--proxy-headers` makes the rate limiter see the real client address for unauthenticated calls instead
    of Render's proxy. Run **one** API instance: the rate-limit counters are per process (see §6).
 5. **Deploy the worker** on Render (background worker, same region): same build, start command
    `uv run python -m app.workers.account_deletion`. Give it only the worker variables from §2.
@@ -104,7 +119,7 @@ this order. Passwords come from your secret store; nothing is typed on a command
 7. **Smoke checks** (by hand): `GET /api/v1/health` returns 200; an unauthenticated `GET /api/v1/me` returns
    401 in the standard error envelope; a response carries `X-Content-Type-Options: nosniff`,
    `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`; sign in through
-   the frontend and open every tab.
+   the frontend and open all 13 views.
 
 ### 3.1 Supabase specifics (Session Pooler, non-superuser bootstrap)
 
@@ -134,7 +149,8 @@ export DIRECT_DATABASE_URL='postgresql+psycopg://fde_migrator.<project-ref>:<pas
 
 ## 4. Backups
 
-Weekly `pg_dump` per ADR-0008, plus the provider's own backups once on a paid plan. Test a restore into
+Weekly `pg_dump` per ADR-0008, plus the provider's own backups once on a paid plan. No scheduled job is
+defined in this repository, so the dumps have to be taken by hand. Test a restore into
 a scratch database before relying on it. A restore brings back deletion requests too, so a purged account
 whose data reappears from an old dump must be purged again (re-run its deletion request); keep that in
 mind when restoring.
@@ -187,7 +203,11 @@ transition the routines do not make (`FDE04`).
   exclusions). It protects against a single client, not a distributed attack; keep one API instance, or
   accept that each instance enforces its own limits.
 * The worker deletes one user per claim; a large backlog is processed sequentially.
-* The hosted environments have not been exercised from this repository: the GitHub Actions workflow, a
-  real Supabase sign-in from the browser and the deletion worker against the real Supabase Auth admin API
-  are all **not run** (see [PROJECT_STATUS.md](PROJECT_STATUS.md)).
+* **Account deletion does not complete.** With the worker off, a request locks the account and then waits.
+  The worker has also never run against the real Supabase Auth admin API, so try it on a throwaway account
+  first when enabling it.
+* **Cold starts.** Render's free web service sleeps when idle, so the first request after a quiet spell can
+  take about 50 seconds.
+* **Hosted sign-in has no automated test.** GitHub Actions runs the full suite against its own PostgreSQL 16
+  with generated keys, never against the hosted services.
 * Paid plans must be in place before any external user is admitted (ADR-0008).
