@@ -14,13 +14,6 @@
 
 The API runs on Render's free tier, so the first request after a quiet spell can take about 50 seconds.
 
-## Demo videos
-
-| Video | Length | Covers | Link |
-|---|---|---|---|
-| **Product and features** | 5:32 | All 13 views, how each one feeds Safe-to-Spend, and the Purchase Impact Simulator | Coming soon <!-- VIDEO 1: replace "Coming soon" with [Watch](URL) --> |
-| **Architecture and tech stack** | 3:47 | Request lifecycle, modular monolith, PostgreSQL row-level security, triggers and cloud deployment | Coming soon <!-- VIDEO 2: replace "Coming soon" with [Watch](URL) --> |
-
 ## Why it exists
 
 - Expense trackers look back: *"Where did my money go?"* FDE looks ahead: *"Can I afford this?"*

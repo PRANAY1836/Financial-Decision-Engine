@@ -1,22 +1,57 @@
 # Project Status
 
-_Last updated: 2026-12-21 (Milestone 12 implemented and verified against PostgreSQL 16.16)_
+_Last updated: 2026-12-23 (Milestones 1–12 complete, deployed, and restyled after Milestone 12)_
 
-| Milestone | Status |
-|-----------|--------|
-| M0: Architecture v1.3 + Final v1.3.1 Audit Addendum, ADR-0001 to 0010 | **Frozen** 2026-12-13 |
-| M1: Repository foundation | **Implemented and verified locally against PostgreSQL 16.16.** No GitHub Actions run has been recorded here yet |
-| M2: Authentication, ownership & PostgreSQL RLS | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: browser sign-in against a real Supabase project; GitHub Actions |
-| M3: Accounts, categories & balance snapshots | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, live API smoke). Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `7c9d20a`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `700a1bd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M6: Savings goals, planned allocations & CSV import | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks); committed as `03fdf19`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration); committed as `e3cd283`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip); committed as `dba1ca2`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M9: Financial Early Warning Alerts (computed on read) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0007_purchase_scenarios`); committed as `2d09058`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0008_idempotency_and_audit_events`); committed as `4f023fd`. Not yet verified: GitHub Actions; the UI in a browser against a real Supabase project |
-| M11: Account deletion pipeline (`app.account_deletion_requests`, state machine, executor-owned routines, worker, operator requeue, UI) | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend, catalog checks, migration round trip; head `0009_account_deletion_requests`); committed as `dbfb3cc`. Not yet verified: GitHub Actions; the worker against a real Supabase Auth admin API; the UI in a browser against a real Supabase project |
-| M12: API hardening (rate limiting, security headers), frontend code-splitting, Overview chart label, deployment runbook, formal acceptance suite AT-01..AT-54 | **Implemented and verified locally against PostgreSQL 16.16** (backend, frontend; no migration, head stays `0009_account_deletion_requests`). Uncommitted. Not yet verified: GitHub Actions; a real Supabase browser sign-in; any hosted deployment |
+## Current state
+
+- **Code:** all twelve milestones are committed on `main`. The migration head is
+  `0009_account_deletion_requests`: 18 application tables, 39 RLS policies.
+- **Tests:** 1,585 backend tests (816 unit, 715 integration, 54 acceptance) and 439 frontend tests. See
+  [TEST_STRATEGY.md](TEST_STRATEGY.md).
+- **CI:** GitHub Actions has passed on every milestone commit and on each later code change. The latest code
+  change is `3ed5a10` ([run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/51030639514)).
+- **Hosting:** live at <https://financial-decision-engine-tau.vercel.app> on free tiers (Vercel, Render,
+  Supabase). The public checks made on 2026-12-23 are in [DEPLOYMENT.md](DEPLOYMENT.md).
+- **Not running:** the account-deletion worker, so a deletion request locks the account and then waits.
+- **Not verified:** no check of signed-in use on the hosted app is recorded here, and the worker has never run
+  against the real Supabase Auth admin API.
+
+### Changes after Milestone 12
+
+| Commit | Change |
+|--------|--------|
+| `ae148bf` | Render and Vercel manifests; `init-roles.sh` and `run-migrations.sh` support Supabase's non-superuser `postgres` role |
+| `296c955` | Tab bar overflow fixed; the API starts without dev dependencies |
+| `20a1393` | Redesign: grouped sidebar, gauges and rings, quick-add expense drawer, skeleton loaders |
+| `3ed5a10` | Light theme by default with a saved dark option; Inter font |
+| `3fb57a3`, `392c97c` | README and documentation updates |
+
+## Milestones
+
+"CI" links the GitHub Actions run for the milestone's own commit: lint, types, migrations, every test that
+existed then, and the frontend build.
+
+| Milestone | Status | Commit | CI |
+|-----------|--------|--------|----|
+| M0: Architecture v1.3 + Final v1.3.1 Audit Addendum, ADR-0001 to 0010 | **Frozen** 2026-12-13 | – | – |
+| M1: Repository foundation | **Complete** | `cbada32` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/49155682525) |
+| M2: Authentication, ownership & PostgreSQL RLS | **Complete** | `cbada32` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/49155682525) |
+| M3: Accounts, categories & balance snapshots | **Complete** | `cbada32` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/49155682525) |
+| M4: Transactions, voiding, DB-enforced transfers & snapshot decisions | **Complete** | `7c9d20a` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50542920521) |
+| M5: Budgets, recurring rules, scheduled occurrences & manual settlement | **Complete** | `700a1bd` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50606671190) |
+| M6: Savings goals, planned allocations & CSV import | **Complete** | `03fdf19` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50623048129) |
+| M7: Dual cash-flow curves (L/U), Safe-to-Spend & Horizon Cliff | **Complete** | `e3cd283` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50636225726) |
+| M8: Purchase Impact Simulator (Cash Now, Delayed Purchase, Hypothetical EMI) & saved scenarios | **Complete** | `dba1ca2` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50646452778) |
+| M9: Financial Early Warning Alerts (computed on read) | **Complete** | `2d09058` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50674668779) |
+| M10: Idempotency keys (fenced two-transaction protocol) & append-only audit events | **Complete** | `4f023fd` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50807916198) |
+| M11: Account deletion pipeline (`app.account_deletion_requests`, state machine, executor-owned routines, worker, operator requeue, UI) | **Complete.** The worker is not running on the current hosting | `dbfb3cc` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50857800681) |
+| M12: API hardening (rate limiting, security headers), frontend code-splitting, Overview chart label, deployment runbook, formal acceptance suite AT-01..AT-54 | **Complete.** Now deployed; see above | `7d141aa` | [passed](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50873462564) |
+
+## About the milestone records below
+
+Each section below describes the project **as it was when that milestone was finished**, and is kept as a dated
+record. "NOT RUN" in those tables means the check was not made for that milestone on that date. For what is
+true today, use the sections above and the [open items](#open-items).
 
 ## Milestone 1: what exists
 
@@ -159,7 +194,7 @@ _Last updated: 2026-12-21 (Milestone 12 implemented and verified against Postgre
 | `npm run build` | **PASS**, no chunk-size warning: `index` 41.02 kB, `vendor-react` 218.22 kB, `vendor-supabase` 218.88 kB, `LineChart` 432.86 kB |
 | `npm audit --omit=dev` | **0 vulnerabilities** |
 | `pip-audit` | **NOT RUN** (not installed; nothing downloaded) |
-| GitHub Actions, real Supabase sign-in, hosted deployment | **NOT RUN** |
+| GitHub Actions, real Supabase sign-in, hosted deployment | **NOT RUN** on 2026-12-21. Since then, GitHub Actions passed on `7d141aa` ([run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50873462564)) and the app was deployed. No hosted sign-in check is recorded |
 
 ## Milestone 11: what exists
 
@@ -1401,36 +1436,37 @@ Fixes made during verification:
 
 Each fix has a unit test.
 
-### Not verified
+### Not verified locally, since covered by CI
 
-| Check | Status |
-|-------|--------|
-| `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path | NOT RUN locally (no Docker). Covered by CI |
-| CI step: `docker run` with a missing password → container init fails | NOT RUN (CI only) |
-| GitHub Actions workflow as a whole (including the `run-migrations.sh` steps, the M11 `0008`, M10 `0007` and M8 `0006` round trips and the M7–M11 tests) | NOT RUN (no run is recorded here; M4–M11 are committed, M11 as `dbfb3cc`; the M12 changes are uncommitted) |
+There is no Docker on the development machine, so these run only in GitHub Actions. All of them passed on
+`7d141aa` ([run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/50873462564)):
+
+- `docker compose up -d --wait` and the image's `/docker-entrypoint-initdb.d` path;
+- the container's init failing when a role password is missing;
+- the whole workflow, including the `run-migrations.sh` steps and the downgrade / upgrade round trips.
 
 ## Acceptance tests AT-01 to AT-54
 
 **AT-01 to AT-54: 54 of 54 PASS** locally (`backend/tests/acceptance/test_acceptance_at01_at54.py`, one
 test per item, real PostgreSQL 16.16, 54 passed inside the full run of 1,585 tests). **Caveat:** the frozen
 v1.3 acceptance catalogue is not in the repository, so the numbering and wording follow the Milestone 12
-brief; compare them with the frozen text before treating them as the frozen acceptance tests (open item 28).
+brief; compare them with the frozen text before treating them as the frozen acceptance tests (open item 32).
 The one place where a brief item is narrower than the system: `AT-19` ("zero `DELETE`") holds for all ledger
 data, but `fde_rls_user` may `DELETE` from `app.budgets` (the `DELETE /budgets/{id}` route), and the test
-asserts exactly that. **Still NOT RUN:** the GitHub Actions workflow, a real Supabase browser sign-in, the
-deletion worker against the real Supabase Auth admin API, and any hosted deployment.
+asserts exactly that. The suite also passes in GitHub Actions. It does **not** cover sign-in against a real
+Supabase project, the deletion worker against the real Supabase Auth admin API, or the hosted services.
 
 ## Open items
 
-1. First CI run once the repository is pushed. Record the result here.
+1. **Closed:** the first CI run passed on `cbada32` (Milestones 1–3, [run](https://github.com/PRANAY1836/Financial-Decision-Engine/actions/runs/49155682525)).
 2. Confirm how `init-roles.sh` maps onto the "6-phase PG 16 provisioning" in
    ADR-0007 against the frozen text.
 3. Add the two frozen architecture source files to `docs/architecture/`
    verbatim (currently ABSENT), then re-check the ADR register and docs
    against them.
-4. Exercise browser sign-in, sign-up and sign-out against a real Supabase
-   project (needs `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` and
-   `SUPABASE_URL`).
+4. Check sign-in, sign-up and sign-out on the hosted app, and record the
+   result here. The app is deployed against a real Supabase project, but no
+   such check is recorded and no automated test covers it.
 5. **Closed in Milestone 11:** the profile flag is set by the API in the user's own RLS context; accounts, categories and snapshots are removed by `app.execute_user_purge`. Original: define how the deletion pipeline sets
    `deletion_requested_at` given `FORCE ROW LEVEL SECURITY` (see deviation 1),
    and how it removes accounts, categories and snapshots (no application role
@@ -1456,7 +1492,7 @@ deletion worker against the real Supabase Auth admin API, and any hosted deploym
     allocations and CSV import batches and rows (no application role has
     `DELETE` on them); rows reference transactions, so delete import rows
     before transactions.
-14. CSV uploads have no rate limit yet (planned with rate limiting, M12).
+14. **Closed in Milestone 12:** CSV preview and commit are in the `write_heavy` tier (20 requests per 60 s).
 15. Confirm the Milestone 7 rules in FINANCIAL_RULES.md and the choices
     under "Deviations and decisions (Milestone 7)" against frozen v1.3,
     especially the cliff rule (1), transfer netting (5) and the
@@ -1507,17 +1543,19 @@ deletion worker against the real Supabase Auth admin API, and any hosted deploym
     FK (1), locking `COMPLETED` accounts (2), the executor policies (3) and
     the in-routine Step 3 backoff (4).
 30. Run the deletion worker against a real Supabase project (service role
-    key) and decide how it is deployed and scheduled (a process manager or a
-    cron of `--once`).
-31. The Account & Privacy tab and live deletion status have not been seen in
-    a real browser.
-28. Compare the `AT-01` to `AT-54` wording and numbering in
+    key). Its Render service is written in `render.yaml` but commented out,
+    because background workers need a paid plan.
+31. **Partly closed:** the Account & Privacy view has been opened in a real
+    browser with simulated data. A real deletion request and its live status
+    have not been seen in one.
+32. Compare the `AT-01` to `AT-54` wording and numbering in
     `test_acceptance_at01_at54.py` with the frozen v1.3 acceptance catalogue.
-29. Rate limiting is per API process; run one API instance or accept
-    per-instance limits (see DEPLOYMENT.md). Behind a proxy, start uvicorn with
-    `--proxy-headers` so unauthenticated calls are limited per real client.
-30. `pip-audit` is not installed locally, so the Python dependencies were
-    not audited; install it deliberately and run it (the brief forbade
-    downloading new packages in Milestone 12).
-31. Nothing has been deployed: DEPLOYMENT.md is a plan, untested against
-    Supabase, Render and Vercel.
+33. Rate limiting is per API process. `render.yaml` runs one instance with
+    `--proxy-headers`, so the limits hold today; scaling out would need a
+    shared store.
+34. Python dependencies have not been audited: `pip-audit` has not been run
+    locally, and CI does not run it.
+35. **Closed:** the app is deployed on Vercel, Render and Supabase.
+    [DEPLOYMENT.md](DEPLOYMENT.md) lists what was checked and what was not.
+36. Take regular backups. ADR-0008 asks for a weekly `pg_dump`; no scheduled
+    job is defined in this repository.
