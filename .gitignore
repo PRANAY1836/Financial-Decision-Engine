@@ -37,3 +37,6 @@ Thumbs.db
 
 # --- Local tooling --------------------------------------------------------
 .local/
+
+# --- Local demo video generator (never committed) ---------------------------
+demo-video/
