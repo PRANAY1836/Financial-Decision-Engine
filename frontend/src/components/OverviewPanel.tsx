@@ -37,8 +37,8 @@ const CERTAINTY_OPTIONS: { value: IncomeCertainty; label: string }[] = [
 function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset ${
     selected
-      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
-      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
+      ? 'bg-emerald-500 text-on-accent ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-hover'
   }`;
 }
 
@@ -109,7 +109,7 @@ function KpiCard({
   children?: ReactNode;
 }) {
   return (
-    <div className="rounded-xl border border-line bg-card p-4 transition-colors duration-150 hover:border-slate-300">
+    <div className="rounded-xl border border-line bg-card shadow-xs p-4 transition-colors duration-150 hover:border-slate-300">
       <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt>
       <dd className="mt-1 text-xl font-semibold tabular-nums" data-testid={testId}>
         {value}
@@ -167,7 +167,7 @@ function HeroCard({ sts }: { sts: StsResponse }) {
       </dl>
 
       {sts.binding_drivers.length > 0 ? (
-        <div className="rounded-xl border border-line bg-card p-5">
+        <div className="rounded-xl border border-line bg-card shadow-xs p-5">
           <h4 className="text-sm font-semibold text-slate-800">
             What holds it down (on or before {formatDay(sts.binding_trough_date)})
           </h4>
@@ -240,7 +240,7 @@ function AccountHealth({ sts }: { sts: StsResponse }) {
     );
   }
   return (
-    <table className="w-full rounded-xl border border-line bg-card text-left text-sm">
+    <table className="w-full rounded-xl border border-line bg-card shadow-xs text-left text-sm">
       <caption className="mb-2 text-left text-sm font-semibold text-slate-800">
         Per-account health
       </caption>

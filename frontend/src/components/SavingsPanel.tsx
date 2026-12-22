@@ -171,7 +171,7 @@ function ProgressBar({ goal }: { goal: SavingsGoal }) {
       aria-valuemax={100}
       aria-valuenow={width}
       aria-valuetext={`${goal.progress_pct}% of the target earmarked`}
-      className="mt-2 h-2 w-full overflow-hidden rounded bg-white/5"
+      className="mt-2 h-2 w-full overflow-hidden rounded bg-hover"
     >
       <div
         className={`h-2 transition-[width] duration-500 ease-out ${goal.is_archived ? 'bg-slate-400' : 'bg-emerald-500'}`}
@@ -656,7 +656,7 @@ export function SavingsPanel({ accessToken }: { accessToken: string }) {
 
       <section
         aria-labelledby="new-goal-heading"
-        className="rounded-xl border border-line bg-card p-4"
+        className="rounded-xl border border-line bg-card shadow-xs p-4"
       >
         <h3 id="new-goal-heading" className="mb-3 font-medium">
           New savings goal

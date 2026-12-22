@@ -145,7 +145,7 @@ export function instalments(count: number): string {
 export function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset disabled:opacity-50 ${
     selected
-      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
-      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
+      ? 'bg-emerald-500 text-on-accent ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-hover'
   }`;
 }

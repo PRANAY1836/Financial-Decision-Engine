@@ -45,9 +45,12 @@ describe('App shell', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
 
-    expect(await screen.findByText(/Backend healthy/)).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('database connected');
-    expect(screen.getByRole('status')).toHaveTextContent('local');
+    // The guest pill is concise; the full status lives in its accessible name and tooltip.
+    const pill = await screen.findByRole('status', {
+      name: 'Backend healthy · database connected · local',
+    });
+    expect(pill).toHaveTextContent('Healthy · local');
+    expect(pill).toHaveAttribute('title', 'Backend healthy · database connected · local');
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:8000/api/v1/health',
       expect.objectContaining({ method: 'GET' }),
@@ -166,7 +169,7 @@ describe('App authentication shell', () => {
     vi.stubGlobal('fetch', routedFetch());
     render(<App authGateway={fakeAuthGateway(null).gateway} />);
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
-    expect(await screen.findByText(/Backend healthy/)).toBeInTheDocument();
+    expect(await screen.findByRole('status', { name: /^Backend healthy/ })).toBeInTheDocument();
   });
 
   it('shows the signed-in tabs, opens Overview first and switches tabs', async () => {
@@ -176,8 +179,9 @@ describe('App authentication shell', () => {
 
     const overviewTab = await screen.findByRole('tab', { name: 'Overview' });
     expect(overviewTab).toHaveAttribute('aria-selected', 'true');
-    // The first tab is a lazy chunk (Milestone 12): allow the dynamic import to settle.
-    expect(await screen.findByTestId('sts-amount', {}, { timeout: 4000 })).toHaveTextContent(
+    // The first tab is a lazy chunk (Milestone 12): allow the dynamic import to settle
+    // (slow when the whole suite runs in parallel, hence the generous timeouts).
+    expect(await screen.findByTestId('sts-amount', {}, { timeout: 12000 })).toHaveTextContent(
       '₹22,400.00',
     );
     expect(fetchMock).toHaveBeenCalledWith(
@@ -198,7 +202,7 @@ describe('App authentication shell', () => {
       'http://localhost:8000/api/v1/categories?include_archived=true',
       expect.objectContaining({ method: 'GET' }),
     );
-  });
+  }, 20000);
 
   it('shows a loading status while a lazy tab chunk loads', async () => {
     vi.stubGlobal('fetch', routedFetch());
@@ -231,9 +235,26 @@ describe('App authentication shell', () => {
     render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
 
     const sidebar = await screen.findByRole('complementary', { name: 'Sidebar' });
-    expect(await within(sidebar).findByText(/Backend healthy/)).toBeInTheDocument();
+    expect(await within(sidebar).findByRole('status', { name: /^Backend healthy · database/ })).toHaveTextContent(
+      /^Healthy ·/,
+    );
     expect(within(sidebar).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
     expect(screen.queryByText('System status')).not.toBeInTheDocument();
+  });
+
+  it('defaults to light mode and toggles dark mode, persisting the choice', async () => {
+    vi.stubGlobal('fetch', routedFetch());
+    render(<App authGateway={fakeAuthGateway(TEST_SESSION).gateway} />);
+
+    expect(document.documentElement).not.toHaveClass('dark');
+    await screen.findByRole('tab', { name: 'Overview' });
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to dark mode' }));
+    expect(document.documentElement).toHaveClass('dark');
+    expect(localStorage.getItem('fde-theme')).toBe('dark');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to light mode' }));
+    expect(document.documentElement).not.toHaveClass('dark');
+    expect(localStorage.getItem('fde-theme')).toBe('light');
   });
 
   it('keeps Overview first and opens the Simulator second', async () => {

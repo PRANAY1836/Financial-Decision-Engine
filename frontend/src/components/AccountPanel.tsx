@@ -104,7 +104,7 @@ function DeleteAccountForm({
       <InlineError error={error} />
       <button
         type="submit"
-        className="rounded-md bg-rose-500 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded-md bg-rose-500 px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-danger-hover disabled:cursor-not-allowed disabled:opacity-50"
         disabled={!confirmed || submitting}
       >
         {submitting ? 'Requesting deletion…' : 'Permanently delete my account'}

@@ -64,7 +64,7 @@ function InsightCard({
   return (
     <section
       aria-labelledby={headingId}
-      className="rounded-xl border border-line bg-card p-5 transition-colors duration-150 hover:border-slate-300"
+      className="rounded-xl border border-line bg-card shadow-xs p-5 transition-colors duration-150 hover:border-slate-300"
     >
       <h3 id={headingId} className="mb-3 text-sm font-semibold text-slate-800">
         {title}
@@ -85,7 +85,7 @@ function ListSkeleton() {
   );
 }
 
-const SLICE_COLORS = ['bg-emerald-500', 'bg-sky-400', 'bg-violet-400', 'bg-amber-400', 'bg-rose-400', 'bg-slate-400'];
+const SLICE_COLORS = ['bg-emerald-500', 'bg-sky-500', 'bg-violet-500', 'bg-amber-500', 'bg-rose-500', 'bg-slate-400'];
 
 export function SpendBreakdown({ slices }: { slices: SpendSlice[] }) {
   return (
@@ -99,7 +99,7 @@ export function SpendBreakdown({ slices }: { slices: SpendSlice[] }) {
               <span className="text-xs text-slate-500">{slice.share.toFixed(0)}%</span>
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-white/5">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-hover">
             <div
               className={`h-full rounded-full transition-[width] duration-500 ease-out ${SLICE_COLORS[index % SLICE_COLORS.length] ?? 'bg-slate-400'}`}
               style={{ width: `${String(Math.max(2, slice.share))}%` }}

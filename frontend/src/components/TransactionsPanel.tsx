@@ -305,7 +305,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
     <div className="space-y-6">
       <h2 className="text-lg font-semibold">Transactions</h2>
 
-      <section aria-labelledby="new-entry-heading" className="rounded-xl border border-line bg-card p-4">
+      <section aria-labelledby="new-entry-heading" className="rounded-xl border border-line bg-card shadow-xs p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 id="new-entry-heading" className="font-medium">
             New entry
@@ -322,7 +322,7 @@ export function TransactionsPanel({ accessToken }: { accessToken: string }) {
                 type="button"
                 aria-pressed={mode === value}
                 className={`rounded-md px-3 py-1 text-sm ${
-                  mode === value ? 'bg-emerald-500 text-slate-950' : 'border border-slate-300 hover:bg-white/5'
+                  mode === value ? 'bg-emerald-500 text-on-accent' : 'border border-slate-300 hover:bg-hover'
                 }`}
                 onClick={() => {
                   setMode(value);

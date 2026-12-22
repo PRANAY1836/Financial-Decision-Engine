@@ -47,16 +47,16 @@ const CERTAINTY_OPTIONS: { value: IncomeCertainty; label: string }[] = [
 function toggleClass(selected: boolean): string {
   return `rounded-md px-3 py-1 text-sm font-medium ring-1 ring-inset ${
     selected
-      ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
-      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
+      ? 'bg-emerald-500 text-on-accent ring-emerald-500'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-hover'
   }`;
 }
 
 function chipClass(selected: boolean): string {
   return `inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm ring-1 ring-inset ${
     selected
-      ? 'bg-[#2b3647] text-white ring-[#2b3647]'
-      : 'bg-card text-slate-700 ring-slate-300 hover:bg-white/5'
+      ? 'bg-chip text-white ring-chip'
+      : 'bg-card text-slate-700 ring-slate-300 hover:bg-hover'
   }`;
 }
 
@@ -281,11 +281,11 @@ function AlertList({ alerts, onShowAll }: { alerts: AlertsResponse; onShowAll: (
   }
   if (alerts.alerts.length === 0) {
     return (
-      <div className="rounded-xl border border-line bg-card p-5" data-testid="alerts-empty">
+      <div className="rounded-xl border border-line bg-card shadow-xs p-5" data-testid="alerts-empty">
         <p className="font-medium text-slate-800">No alerts match this filter.</p>
         <button
           type="button"
-          className="mt-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-white/5"
+          className="mt-2 rounded-md border border-slate-300 px-3 py-1 text-sm hover:bg-hover"
           onClick={onShowAll}
         >
           Show all alerts

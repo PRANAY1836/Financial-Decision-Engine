@@ -327,12 +327,12 @@ export function ImpactComparison({ simulation }: { simulation: SimulationRespons
       ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
       : deltaPaise > 0n
         ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-        : 'bg-white/5 text-slate-600 ring-line';
+        : 'bg-hover text-slate-600 ring-line';
   return (
     <section
       aria-labelledby="impact-heading"
       data-testid="impact-comparison"
-      className="rounded-xl border border-line bg-card p-5"
+      className="rounded-xl border border-line bg-card shadow-xs p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 id="impact-heading" className="text-sm font-semibold text-slate-800">
@@ -355,7 +355,7 @@ export function ImpactComparison({ simulation }: { simulation: SimulationRespons
           <div
             role="img"
             aria-label="Safe-to-Spend before the purchase"
-            className="h-2.5 w-full overflow-hidden rounded-full bg-white/5"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-hover"
           >
             <div
               className="h-full rounded-full bg-emerald-500 transition-[width] duration-500 ease-out"
@@ -371,7 +371,7 @@ export function ImpactComparison({ simulation }: { simulation: SimulationRespons
           <div
             role="img"
             aria-label="Safe-to-Spend after the purchase"
-            className="h-2.5 w-full overflow-hidden rounded-full bg-white/5"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-hover"
           >
             <div
               className={`h-full rounded-full transition-[width] duration-500 ease-out ${AFTER_BAR[status]}`}

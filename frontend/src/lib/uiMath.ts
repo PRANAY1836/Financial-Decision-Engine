@@ -56,10 +56,10 @@ export const TONE_TEXT_CLASS: Record<Tone, string> = {
   warn: 'text-amber-300',
   over: 'text-rose-400',
 };
-export const TONE_STROKE: Record<Tone, string> = {
-  good: '#10b981',
-  warn: '#f59e0b',
-  over: '#f43f5e',
+export const TONE_STROKE_CLASS: Record<Tone, string> = {
+  good: 'stroke-emerald-500',
+  warn: 'stroke-amber-500',
+  over: 'stroke-rose-500',
 };
 
 /** Stroke geometry for a circular progress ring of the given radius. */

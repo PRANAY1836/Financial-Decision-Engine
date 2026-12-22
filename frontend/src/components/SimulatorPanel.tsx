@@ -90,38 +90,39 @@ function ScenarioForm({
   return (
     <form
       aria-label="Purchase to simulate"
-      className="space-y-4 rounded-xl border border-line bg-card p-5"
+      className="space-y-4 rounded-xl border border-line bg-card shadow-xs p-5"
       noValidate
       onSubmit={(event) => {
         event.preventDefault();
         onEvaluate();
       }}
     >
+      <div role="group" aria-label="Quick amounts" className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs text-slate-500">Quick amounts</span>
+        {QUICK_AMOUNTS.map((preset) => (
+          <button
+            key={preset.value}
+            type="button"
+            aria-label={`Set price to ${preset.label}`}
+            aria-pressed={values.purchaseAmountInr === preset.value}
+            className={`rounded-full px-3 py-1 text-xs font-medium tabular-nums ring-1 ring-inset transition-colors duration-150 ${
+              values.purchaseAmountInr === preset.value
+                ? 'bg-emerald-500 text-on-accent ring-emerald-500'
+                : 'bg-inset text-slate-700 ring-line hover:bg-hover'
+            }`}
+            onClick={() => {
+              onChange({ ...values, purchaseAmountInr: preset.value });
+            }}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Field label="What are you buying?" error={errors.title} hint="Needed only to save it.">
           <input className={inputClass} name="title" placeholder="Laptop" {...text('title')} />
         </Field>
         <div>
-          <div role="group" aria-label="Quick amounts" className="mb-1 flex flex-wrap gap-1.5">
-            {QUICK_AMOUNTS.map((preset) => (
-              <button
-                key={preset.value}
-                type="button"
-                aria-label={`Set price to ${preset.label}`}
-                aria-pressed={values.purchaseAmountInr === preset.value}
-                className={`rounded-full px-3 py-1 text-xs font-medium tabular-nums ring-1 ring-inset transition-colors duration-150 ${
-                  values.purchaseAmountInr === preset.value
-                    ? 'bg-emerald-500 text-slate-950 ring-emerald-500'
-                    : 'bg-inset text-slate-700 ring-line hover:bg-white/5'
-                }`}
-                onClick={() => {
-                  onChange({ ...values, purchaseAmountInr: preset.value });
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
           <Field label="Price (₹)" error={errors.purchaseAmountInr}>
             <input
               className={inputClass}
@@ -197,7 +198,7 @@ function ScenarioForm({
         Compare with an EMI
       </label>
       {values.withEmi ? (
-        <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-line bg-card p-4 sm:grid-cols-2">
+        <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-line bg-card shadow-xs p-4 sm:grid-cols-2">
           <legend className="px-1 text-sm font-medium text-slate-700">EMI terms</legend>
           <Field label="EMI type">
             <select
@@ -341,7 +342,7 @@ function SavedScenarios({
         <p className="text-sm text-slate-600">No saved scenarios yet.</p>
       ) : null}
       {scenarios && scenarios.length > 0 ? (
-        <ul className="divide-y divide-slate-100 rounded-xl border border-line bg-card">
+        <ul className="divide-y divide-slate-100 rounded-xl border border-line bg-card shadow-xs">
           {scenarios.map((scenario) => (
             <li
               key={scenario.id}
@@ -588,7 +589,7 @@ export function SimulatorPanel({ accessToken }: { accessToken: string }) {
             <EmptyState
               icon={<SimulatorIcon className="h-5 w-5" />}
               title="See the impact before you spend"
-              description="Enter a price (or tap a quick amount) and a date, then Evaluate to compare Safe-to-Spend before and after."
+              description="Enter a price (or tap a quick amount) and a date, then Simulate to compare Safe-to-Spend before and after."
             />
           )}
         </div>

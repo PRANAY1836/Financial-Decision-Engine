@@ -282,7 +282,7 @@ export function ProfilePanel({ accessToken }: { accessToken: string }) {
           <button
             type="submit"
             disabled={saving}
-            className="rounded-md bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            className="rounded-md bg-emerald-500 px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60"
           >
             {saving ? 'Saving…' : 'Save changes'}
           </button>

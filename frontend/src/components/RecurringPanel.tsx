@@ -75,7 +75,7 @@ function RuleRow({
           <span>{accountName}</span>
           <Badge className="bg-sky-500/10 text-sky-300">{SCHEDULE_TYPE_LABELS[rule.rule_type]}</Badge>
           {rule.certainty ? (
-            <Badge className="bg-violet-50 text-violet-800">{CERTAINTY_LABELS[rule.certainty]}</Badge>
+            <Badge className="bg-violet-500/10 text-violet-400">{CERTAINTY_LABELS[rule.certainty]}</Badge>
           ) : null}
           {rule.is_active ? null : <Badge className="bg-slate-100 text-slate-500">Inactive</Badge>}
         </p>
@@ -236,7 +236,7 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
                 {SCHEDULE_TYPE_LABELS[occurrence.occurrence_type]}
               </Badge>
               {occurrence.certainty ? (
-                <Badge className="bg-violet-50 text-violet-800">
+                <Badge className="bg-violet-500/10 text-violet-400">
                   {CERTAINTY_LABELS[occurrence.certainty]}
                 </Badge>
               ) : null}
@@ -439,7 +439,7 @@ export function RecurringPanel({ accessToken }: { accessToken: string }) {
         ) : null}
       </section>
 
-      <section aria-labelledby="new-rule-heading" className="rounded-xl border border-line bg-card p-4">
+      <section aria-labelledby="new-rule-heading" className="rounded-xl border border-line bg-card shadow-xs p-4">
         <h3 id="new-rule-heading" className="mb-3 font-medium">
           New recurring rule
         </h3>

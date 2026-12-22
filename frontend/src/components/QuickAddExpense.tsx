@@ -93,7 +93,7 @@ export function QuickAddExpense({
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 transition-colors duration-150 hover:bg-white/5 hover:text-slate-900"
+            className="rounded-lg p-1.5 text-slate-500 transition-colors duration-150 hover:bg-hover hover:text-slate-900"
           >
             <CloseIcon className="h-5 w-5" />
           </button>

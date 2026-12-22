@@ -37,7 +37,7 @@ export function HealthStatus({ compact = false }: { compact?: boolean }) {
   }, []);
 
   const pill = compact
-    ? 'inline-flex max-w-full flex-wrap items-center gap-x-2 rounded-full border px-3 py-1 text-xs'
+    ? 'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs leading-snug'
     : 'flex items-center gap-2';
 
   if (state.kind === 'loading') {
@@ -47,25 +47,33 @@ export function HealthStatus({ compact = false }: { compact?: boolean }) {
         aria-live="polite"
         className={`${pill} ${compact ? 'border-line bg-inset' : ''} text-slate-600`}
       >
-        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-slate-400" aria-hidden="true" />
+        <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-slate-400" aria-hidden="true" />
         Checking backend health…
       </div>
     );
   }
 
   if (state.kind === 'healthy') {
+    const full = `Backend healthy · database ${state.data.database} · ${state.data.environment}`;
     return (
       <div
         role="status"
         aria-live="polite"
+        title={full}
+        aria-label={compact ? full : undefined}
         className={`${pill} ${compact ? 'border-emerald-500/30 bg-emerald-500/10' : ''} text-emerald-400`}
       >
-        <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden="true" />
-        <span>
-          Backend healthy · database {state.data.database}
-          {compact ? ' · ' : ' · environment '}
-          <span className="font-mono">{state.data.environment}</span>
-        </span>
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+        {compact ? (
+          <span className="truncate">
+            Healthy · <span className="font-mono">{state.data.environment}</span>
+          </span>
+        ) : (
+          <span>
+            Backend healthy · database {state.data.database} · environment{' '}
+            <span className="font-mono">{state.data.environment}</span>
+          </span>
+        )}
       </div>
     );
   }

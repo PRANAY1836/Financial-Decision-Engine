@@ -120,7 +120,7 @@ export function DeletionStatusCard({
       {state.kind !== 'loading' ? (
         <button
           type="button"
-          className="rounded-md bg-card px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-white/5"
+          className="rounded-md bg-card px-3 py-1 text-sm text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-hover"
           onClick={() => {
             setState((current) => (current.kind === 'ready' ? current : { kind: 'loading' }));
             setReload((count) => Math.max(count, 0) + 1);

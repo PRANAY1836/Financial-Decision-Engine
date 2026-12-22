@@ -242,7 +242,7 @@ export function ImportCsvPanel({ accessToken }: { accessToken: string }) {
         </p>
       </div>
 
-      <section aria-labelledby="upload-heading" className="rounded-xl border border-line bg-card p-4">
+      <section aria-labelledby="upload-heading" className="rounded-xl border border-line bg-card shadow-xs p-4">
         <h3 id="upload-heading" className="mb-3 font-medium">
           Upload a statement
         </h3>

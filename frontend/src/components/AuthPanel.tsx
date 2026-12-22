@@ -97,7 +97,7 @@ export function AuthPanel() {
         <button
           type="submit"
           disabled={busy}
-          className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors duration-150 hover:bg-emerald-400 disabled:opacity-60"
+          className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-on-accent transition-colors duration-150 hover:bg-accent-hover disabled:opacity-60"
         >
           {busy ? 'Please wait…' : isSignUp ? 'Create account' : 'Sign in'}
         </button>

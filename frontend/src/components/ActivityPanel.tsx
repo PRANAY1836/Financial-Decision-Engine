@@ -153,7 +153,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
         </label>
         <button
           type="button"
-          className="rounded-md bg-card px-3 py-1.5 text-sm font-medium text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-white/5"
+          className="rounded-md bg-card px-3 py-1.5 text-sm font-medium text-slate-700 ring-1 ring-slate-300 ring-inset hover:bg-hover"
           disabled={state.kind === 'loading'}
           onClick={() => {
             setState({ kind: 'loading' });
@@ -187,7 +187,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
             <div className="flex gap-2">
               <button
                 type="button"
-                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-white/5 disabled:opacity-50"
+                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-hover disabled:opacity-50"
                 disabled={page.offset === 0}
                 onClick={() => {
                   load((current) => ({
@@ -200,7 +200,7 @@ export function ActivityPanel({ accessToken }: { accessToken: string }) {
               </button>
               <button
                 type="button"
-                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-white/5 disabled:opacity-50"
+                className="rounded-md bg-card px-3 py-1.5 text-sm ring-1 ring-slate-300 ring-inset hover:bg-hover disabled:opacity-50"
                 disabled={last >= page.total_count}
                 onClick={() => {
                   load((current) => ({

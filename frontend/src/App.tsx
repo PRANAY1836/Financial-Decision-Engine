@@ -4,6 +4,7 @@ import { getDefaultAuthGateway, type AuthGateway } from './auth/gateway.ts';
 import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react';
 
 import { AuthPanel } from './components/AuthPanel.tsx';
+import { ThemeToggle } from './components/ThemeToggle.tsx';
 import { HealthStatus } from './components/HealthStatus.tsx';
 import {
   AccountsIcon,
@@ -115,7 +116,7 @@ function Wordmark() {
     <div className="flex items-center gap-3">
       <span
         aria-hidden="true"
-        className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500 text-sm font-black tracking-tight text-slate-950"
+        className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500 text-sm font-black tracking-tight text-on-accent"
       >
         FDE
       </span>
@@ -197,12 +198,12 @@ function SignedInApp({
             menuOpen ? 'translate-x-0' : '-translate-x-full'
           }`}
         >
-          <div className="flex items-center justify-between px-4 py-5">
+          <div className="flex items-center justify-between px-4 py-4">
             <Wordmark />
             <button
               type="button"
               aria-label="Close menu"
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-white/5 lg:hidden"
+              className="rounded-lg p-1.5 text-slate-500 hover:bg-hover lg:hidden"
               onClick={() => {
                 setMenuOpen(false);
               }}
@@ -210,10 +211,13 @@ function SignedInApp({
               <CloseIcon className="h-5 w-5" />
             </button>
           </div>
-          <nav aria-label="Primary" className="flex-1 space-y-5 overflow-y-auto px-3 pb-4">
+          <nav
+            aria-label="Primary"
+            className="flex-1 space-y-3 overflow-y-auto px-3 pb-3 [scrollbar-color:var(--color-line)_transparent] [scrollbar-width:thin]"
+          >
             {NAV_GROUPS.map((group) => (
               <div key={group.label}>
-                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <p className="px-3 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   {group.label}
                 </p>
                 <div role="tablist" aria-orientation="vertical" aria-label={group.label} className="space-y-0.5">
@@ -227,10 +231,10 @@ function SignedInApp({
                         id={`tab-${item.id}`}
                         aria-selected={selected}
                         aria-controls={`panel-${item.id}`}
-                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors duration-150 ${
+                        className={`flex w-full items-center gap-3 rounded-lg px-3 py-1.5 text-left text-sm font-medium transition-colors duration-150 ${
                           selected
                             ? 'bg-emerald-500/10 text-emerald-400'
-                            : 'text-slate-600 hover:bg-white/5 hover:text-slate-900'
+                            : 'text-slate-600 hover:bg-hover hover:text-slate-900'
                         }`}
                         onClick={() => {
                           goTo(item.id);
@@ -245,7 +249,7 @@ function SignedInApp({
               </div>
             ))}
           </nav>
-          <div className="space-y-3 border-t border-line p-4">
+          <div className="space-y-2 border-t border-line p-3">
             <HealthStatus compact />
             <div className="flex items-center justify-between gap-2 text-sm">
               <span className="min-w-0 truncate text-slate-600" title={email ?? undefined}>
@@ -253,7 +257,7 @@ function SignedInApp({
               </span>
               <button
                 type="button"
-                className="shrink-0 rounded-lg border border-line px-3 py-1 text-slate-700 transition-colors duration-150 hover:bg-white/5"
+                className="shrink-0 rounded-lg border border-line px-3 py-1 text-slate-700 transition-colors duration-150 hover:bg-hover"
                 onClick={onSignOut}
               >
                 Sign out
@@ -279,7 +283,7 @@ function SignedInApp({
               <button
                 type="button"
                 aria-label="Open menu"
-                className="rounded-lg p-1.5 text-slate-600 hover:bg-white/5 lg:hidden"
+                className="rounded-lg p-1.5 text-slate-600 hover:bg-hover lg:hidden"
                 onClick={() => {
                   setMenuOpen(true);
                 }}
@@ -288,16 +292,19 @@ function SignedInApp({
               </button>
               <p className="text-base font-semibold tracking-tight">{TAB_LABELS.get(tab)}</p>
             </div>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-slate-950 transition-colors duration-150 hover:bg-emerald-400"
-              onClick={() => {
-                setQuickAddOpen(true);
-              }}
-            >
-              <PlusIcon className="h-4 w-4" />
-              Log Expense
-            </button>
+            <div className="flex items-center gap-2">
+              <ThemeToggle />
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-sm font-semibold text-on-accent shadow-xs transition-colors duration-150 hover:bg-accent-hover"
+                onClick={() => {
+                  setQuickAddOpen(true);
+                }}
+              >
+                <PlusIcon className="h-4 w-4" />
+                Log Expense
+              </button>
+            </div>
           </header>
           <main
             role="tabpanel"
@@ -333,8 +340,9 @@ function SignedInApp({
 function GuestScreen() {
   const { status } = useAuth();
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,#0f1722_0%,#090d12_60%)] px-4 py-10 text-slate-900">
-      <div className="w-full max-w-md rounded-2xl border border-line bg-card p-8 shadow-2xl shadow-black/40">
+    <div className="relative flex min-h-screen flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,var(--t-glow)_0%,var(--color-canvas)_60%)] px-4 py-10 text-slate-900">
+      <ThemeToggle className="absolute right-4 top-4" />
+      <div className="w-full max-w-md rounded-2xl border border-line bg-card p-8 shadow-xl shadow-black/10 dark:shadow-black/40">
         <div className="mb-6">
           <Wordmark />
         </div>

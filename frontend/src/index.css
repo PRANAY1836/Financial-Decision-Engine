@@ -1,53 +1,176 @@
 @import 'tailwindcss';
 
 /*
- * Dark fintech theme. The panels were written against Tailwind's light slate
- * ramp, so the ramp is inverted here (50 = deepest surface, 900 = brightest
- * text) instead of touching every class; semantic accents use Tailwind's
- * emerald / amber / rose.
+ * Light is the default theme; adding `.dark` to <html> switches to the obsidian
+ * dark theme (see src/theme.ts). The panels were written against Tailwind's
+ * slate ramp (50 = faintest surface, 900 = strongest ink), so the ramp and the
+ * semantic accent shades are CSS variables that flip per theme instead of every
+ * class being touched. Accent shades keep their dark-mode role names: 200/300/400
+ * are text-on-tint shades (deepened in light mode), 500 is the solid fill.
  */
-@theme {
-  --color-canvas: #090d12;
-  --color-sidebar: #0d1117;
-  --color-card: #11161f;
-  --color-inset: #0b0f15;
-  --color-line: #1e2633;
+@custom-variant dark (&:where(.dark, .dark *));
 
-  --color-slate-50: #0b0f15;
-  --color-slate-100: #161c27;
-  --color-slate-200: #1e2633;
-  --color-slate-300: #2b3647;
-  --color-slate-400: #7a8ba3;
-  --color-slate-500: #94a3b8;
-  --color-slate-600: #a3b1c6;
-  --color-slate-700: #cbd5e1;
-  --color-slate-800: #e2e8f0;
-  --color-slate-900: #f8fafc;
+:root {
+  --t-canvas: #f7f8fa;
+  --t-sidebar: #ffffff;
+  --t-card: #ffffff;
+  --t-inset: #ffffff;
+  --t-line: #e5e7eb;
+  --t-field: #d1d5db;
+  --t-hover: rgb(17 24 39 / 0.05);
+  --t-chip: #374151;
+  --t-on-accent: #ffffff;
+  --t-accent-hover: #047857;
+  --t-danger-hover: #be123c;
+  --t-glow: #ffffff;
+
+  --t-slate-50: #f9fafb;
+  --t-slate-100: #f3f4f6;
+  --t-slate-200: #e5e7eb;
+  --t-slate-300: #d1d5db;
+  --t-slate-400: #9ca3af;
+  --t-slate-500: #6b7280;
+  --t-slate-600: #4b5563;
+  --t-slate-700: #374151;
+  --t-slate-800: #1f2937;
+  --t-slate-900: #111827;
+
+  --t-emerald-200: #065f46;
+  --t-emerald-300: #047857;
+  --t-emerald-400: #047857;
+  --t-emerald-500: #059669;
+  --t-amber-200: #92400e;
+  --t-amber-300: #b45309;
+  --t-amber-500: #d97706;
+  --t-rose-200: #9f1239;
+  --t-rose-300: #be123c;
+  --t-rose-400: #be123c;
+  --t-rose-500: #e11d48;
+  --t-sky-300: #0369a1;
+  --t-sky-400: #0284c7;
+  --t-sky-500: #0ea5e9;
+  --t-orange-200: #9a3412;
+  --t-orange-500: #f97316;
+  --t-violet-400: #6d28d9;
+  --t-violet-500: #8b5cf6;
+}
+
+.dark {
+  --t-canvas: #090d12;
+  --t-sidebar: #0d1117;
+  --t-card: #11161f;
+  --t-inset: #0b0f15;
+  --t-line: #1e2633;
+  --t-field: #1e2633;
+  --t-hover: rgb(255 255 255 / 0.05);
+  --t-chip: #2b3647;
+  --t-on-accent: #020617;
+  --t-accent-hover: #34d399;
+  --t-danger-hover: #fb7185;
+  --t-glow: #0f1722;
+
+  --t-slate-50: #0b0f15;
+  --t-slate-100: #161c27;
+  --t-slate-200: #1e2633;
+  --t-slate-300: #2b3647;
+  --t-slate-400: #7a8ba3;
+  --t-slate-500: #94a3b8;
+  --t-slate-600: #a3b1c6;
+  --t-slate-700: #cbd5e1;
+  --t-slate-800: #e2e8f0;
+  --t-slate-900: #f8fafc;
+
+  --t-emerald-200: #a7f3d0;
+  --t-emerald-300: #6ee7b7;
+  --t-emerald-400: #34d399;
+  --t-emerald-500: #10b981;
+  --t-amber-200: #fde68a;
+  --t-amber-300: #fcd34d;
+  --t-amber-500: #f59e0b;
+  --t-rose-200: #fecdd3;
+  --t-rose-300: #fda4af;
+  --t-rose-400: #fb7185;
+  --t-rose-500: #f43f5e;
+  --t-sky-300: #7dd3fc;
+  --t-sky-400: #38bdf8;
+  --t-sky-500: #0ea5e9;
+  --t-orange-200: #fed7aa;
+  --t-orange-500: #f97316;
+  --t-violet-400: #a78bfa;
+  --t-violet-500: #8b5cf6;
+}
+
+@theme {
+  --color-canvas: var(--t-canvas);
+  --color-sidebar: var(--t-sidebar);
+  --color-card: var(--t-card);
+  --color-inset: var(--t-inset);
+  --color-line: var(--t-line);
+  --color-field: var(--t-field);
+  --color-hover: var(--t-hover);
+  --color-chip: var(--t-chip);
+  --color-on-accent: var(--t-on-accent);
+  --color-accent-hover: var(--t-accent-hover);
+  --color-danger-hover: var(--t-danger-hover);
+
+  --color-slate-50: var(--t-slate-50);
+  --color-slate-100: var(--t-slate-100);
+  --color-slate-200: var(--t-slate-200);
+  --color-slate-300: var(--t-slate-300);
+  --color-slate-400: var(--t-slate-400);
+  --color-slate-500: var(--t-slate-500);
+  --color-slate-600: var(--t-slate-600);
+  --color-slate-700: var(--t-slate-700);
+  --color-slate-800: var(--t-slate-800);
+  --color-slate-900: var(--t-slate-900);
+
+  --color-emerald-200: var(--t-emerald-200);
+  --color-emerald-300: var(--t-emerald-300);
+  --color-emerald-400: var(--t-emerald-400);
+  --color-emerald-500: var(--t-emerald-500);
+  --color-amber-200: var(--t-amber-200);
+  --color-amber-300: var(--t-amber-300);
+  --color-amber-500: var(--t-amber-500);
+  --color-rose-200: var(--t-rose-200);
+  --color-rose-300: var(--t-rose-300);
+  --color-rose-400: var(--t-rose-400);
+  --color-rose-500: var(--t-rose-500);
+  --color-sky-300: var(--t-sky-300);
+  --color-sky-400: var(--t-sky-400);
+  --color-sky-500: var(--t-sky-500);
+  --color-orange-200: var(--t-orange-200);
+  --color-orange-500: var(--t-orange-500);
+  --color-violet-400: var(--t-violet-400);
+  --color-violet-500: var(--t-violet-500);
 
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
 @layer base {
   html {
-    color-scheme: dark;
+    color-scheme: light;
     background-color: var(--color-canvas);
+  }
+  html.dark {
+    color-scheme: dark;
   }
   body {
     background-color: var(--color-canvas);
     color: var(--color-slate-900);
+    font-feature-settings: 'cv11', 'ss01';
     -webkit-font-smoothing: antialiased;
   }
   input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']),
   select,
   textarea {
     background-color: var(--color-inset);
-    border-color: var(--color-line);
+    border-color: var(--color-field);
   }
   input::placeholder,
   textarea::placeholder {
     color: var(--color-slate-400);
   }
   ::selection {
-    background-color: rgb(16 185 129 / 0.35);
+    background-color: rgb(5 150 105 / 0.3);
   }
 }

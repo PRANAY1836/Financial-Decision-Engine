@@ -63,7 +63,7 @@ function PaceBar({ budget, progress }: { budget: Budget; progress: number }) {
         aria-valuemax={100}
         aria-valuenow={width}
         aria-valuetext={`${budget.utilization_pct}% of the limit used`}
-        className="relative h-2 w-full overflow-hidden rounded bg-white/5"
+        className="relative h-2 w-full overflow-hidden rounded bg-hover"
       >
         <div
           className={`h-2 transition-[width] duration-500 ease-out ${TONE_BAR_CLASS[tone]}`}
@@ -365,7 +365,7 @@ export function BudgetsPanel({ accessToken }: { accessToken: string }) {
         </p>
       </div>
 
-      <section aria-labelledby="new-budget-heading" className="rounded-xl border border-line bg-card p-4">
+      <section aria-labelledby="new-budget-heading" className="rounded-xl border border-line bg-card shadow-xs p-4">
         <h3 id="new-budget-heading" className="mb-3 font-medium">
           Set a monthly limit
         </h3>

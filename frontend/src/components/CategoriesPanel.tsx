@@ -68,7 +68,7 @@ function CategoryGroup({
     </li>
   );
   return (
-    <section aria-labelledby={headingId} className="rounded-xl border border-line bg-card p-4">
+    <section aria-labelledby={headingId} className="rounded-xl border border-line bg-card shadow-xs p-4">
       <h3 id={headingId} className="font-medium">
         {title}
       </h3>

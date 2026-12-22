@@ -4,14 +4,14 @@ import {
   clampPercent,
   ringGeometry,
   TONE_BAR_CLASS,
-  TONE_STROKE,
+  TONE_STROKE_CLASS,
   TONE_TEXT_CLASS,
   type Tone,
 } from '../lib/uiMath.ts';
 
 /** A shimmering placeholder block. */
 export function SkeletonBlock({ className = 'h-4 w-full' }: { className?: string }) {
-  return <div aria-hidden="true" className={`animate-pulse rounded-md bg-white/5 ${className}`} />;
+  return <div aria-hidden="true" className={`animate-pulse rounded-md bg-hover ${className}`} />;
 }
 
 /**
@@ -31,7 +31,7 @@ export function SkeletonCard({
     <div
       role="status"
       aria-live="polite"
-      className={`space-y-3 rounded-xl border border-line bg-card p-5 ${className}`}
+      className={`space-y-3 rounded-xl border border-line bg-card shadow-xs p-5 ${className}`}
     >
       <span className="sr-only">{label}</span>
       <SkeletonBlock className="h-5 w-1/3" />
@@ -69,7 +69,7 @@ export function EmptyState({
         <button
           type="button"
           onClick={onAction}
-          className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors duration-150 hover:bg-emerald-400"
+          className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-on-accent transition-colors duration-150 hover:bg-accent-hover"
         >
           {actionLabel}
         </button>
@@ -98,7 +98,7 @@ export function ProgressBar({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(width)}
-      className={`w-full overflow-hidden rounded-full bg-white/5 ${className}`}
+      className={`w-full overflow-hidden rounded-full bg-hover ${className}`}
     >
       <div
         className={`h-full rounded-full transition-[width] duration-500 ease-out ${TONE_BAR_CLASS[tone]}`}
@@ -133,19 +133,18 @@ export function ProgressRing({
       style={{ width: size, height: size }}
     >
       <svg width={size} height={size} viewBox={`0 0 ${String(size)} ${String(size)}`} aria-hidden="true">
-        <circle cx={center} cy={center} r={radius} fill="none" stroke="#1e2633" strokeWidth={stroke} />
+        <circle cx={center} cy={center} r={radius} fill="none" className="stroke-line" strokeWidth={stroke} />
         <circle
           cx={center}
           cy={center}
           r={radius}
           fill="none"
-          stroke={TONE_STROKE[tone]}
+          className={`${TONE_STROKE_CLASS[tone]} transition-[stroke-dashoffset] duration-500 ease-out`}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
           transform={`rotate(-90 ${String(center)} ${String(center)})`}
-          className="transition-[stroke-dashoffset] duration-500 ease-out"
         />
       </svg>
       <span
@@ -181,19 +180,18 @@ export function RadialGauge({
       style={{ width: size, height: size }}
     >
       <svg width={size} height={size} viewBox={`0 0 ${String(size)} ${String(size)}`} aria-hidden="true">
-        <circle cx={center} cy={center} r={radius} fill="none" stroke="rgb(16 185 129 / 0.15)" strokeWidth={stroke} />
+        <circle cx={center} cy={center} r={radius} fill="none" className="stroke-emerald-500/15" strokeWidth={stroke} />
         <circle
           cx={center}
           cy={center}
           r={radius}
           fill="none"
-          stroke="#10b981"
+          className="stroke-emerald-500 transition-[stroke-dashoffset] duration-700 ease-out"
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={offset}
           transform={`rotate(-90 ${String(center)} ${String(center)})`}
-          className="transition-[stroke-dashoffset] duration-700 ease-out"
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">{children}</div>

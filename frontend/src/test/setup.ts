@@ -15,6 +15,8 @@ if (!('ResizeObserver' in globalThis)) {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  document.documentElement.classList.remove('dark');
 });
 
 // jsdom does not implement window.scrollTo (the shell scrolls to the top on navigation).
